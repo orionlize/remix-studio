@@ -115,6 +115,25 @@ async function openProject(opts: ImportOptions, log: (m: string) => void): Promi
   return project;
 }
 
+/** 打印人脸、声音模型实际用的设备；全在 CPU 上时提示怎么用上显卡或神经网络引擎。 */
+async function logDevices(
+  analyzer: Analyzer | null,
+  faceAnalyzer: FaceAnalyzer | null,
+  log: (m: string) => void,
+): Promise<void> {
+  const audio = (await analyzer?.devices?.())?.audio ?? null;
+  const faces = faceAnalyzer ? ((await faceAnalyzer.devices?.())?.faces ?? null) : null;
+  const parts = [faces && `人脸 ${faces}`, audio && `声音 ${audio}`].filter(Boolean);
+  if (parts.length === 0) return;
+  log(`推理设备：${parts.join("，")}`);
+  if ([faces, audio].every((d) => !d || d === "cpu")) {
+    log(
+      "  提示：模型在 CPU 上跑。要用显卡或 Mac 的神经网络引擎，在有 NVIDIA 显卡的机器或 macOS 上起解析服务，" +
+        "见 docs/quickstart.md 4.8（Linux 上包括 Asahi 都用不了神经网络引擎）",
+    );
+  }
+}
+
 export async function runImport(options: ImportOptions): Promise<ImportResult> {
   const opts = { ...options, projectDir: resolve(options.projectDir) };
   const log = opts.log ?? ((m: string) => console.log(m));
@@ -142,6 +161,7 @@ export async function runImport(options: ImportOptions): Promise<ImportResult> {
     await opts.faceAnalyzer.version();
     log(`人脸检测与特征用${opts.faceAnalyzer.name}`);
   }
+  await logDevices(opts.analyzer, faceAnalyzer, log);
 
   // 1. 逐集解析
   log(`[1/4] 解析：${project.episodes.length} 集`);

@@ -319,9 +319,17 @@ export function buildProgram(): Command {
         process.exitCode = 1;
         return;
       }
-      const version = await new SidecarAnalyzer({ python }).version();
+      const local = new SidecarAnalyzer({ python });
+      const version = await local.version();
       const status = await models(python);
       console.log(`Python：${python}\nsc_analyzer：${version}\n模型目录：${status.dir}`);
+      try {
+        const d = await local.devices();
+        console.log(`本地推理设备：人脸 ${d.faces}，声音 ${d.audio}`);
+      } catch (err) {
+        console.log(`✘ ${(err as Error).message}`);
+        process.exitCode = 1;
+      }
       for (const [name, m] of Object.entries(status.models)) {
         console.log(`  ${m.ready ? "✔" : "✘"} ${name.padEnd(12)} ${m.purpose}`);
       }

@@ -526,7 +526,7 @@ def serve(
     preload: list[str],
     max_mb: int,
     *,
-    audio_device: str = "cpu",
+    audio_device: str = "auto",
     max_upload_mb: int = 4096,
     keep_hours: float = 24,
     work_dir: str | None = None,
@@ -538,14 +538,14 @@ def serve(
             '生成一个：python -c "import secrets; print(secrets.token_urlsafe(24))"'
         )
         return 2
+    from . import audio
+
     try:
         resolve_device(device)
+        audio_device = audio.set_device(audio_device)
     except RuntimeError as exc:
         _say(str(exc))
         return 2
-    from . import audio
-
-    audio.PROVIDER = audio_device
     root = Path(work_dir) if work_dir else service_dir()
     store = FileStore(root / "files", keep_hours)
     service = Service(FaceService(threads, device), store, JobRunner(store, threads, root / "work"), audio_device)
@@ -561,6 +561,11 @@ def serve(
         f"解析服务已启动：http://{host}:{actual}　人脸：{faces}（{h['device']}）　声音：{voice}（{audio_device}）　"
         f"令牌：{'已设置' if token else '未设置（仅本机）'}　工作目录：{root}"
     )
+    if h["device"] == "cpu" and audio_device == "cpu":
+        _say(
+            "人脸和声音都在 CPU 上跑：这台机器没有可用的 CUDA，也不是 macOS（只有 macOS 能用神经网络引擎）。"
+            "有 NVIDIA 显卡时装 onnxruntime-gpu 和 CUDA 版 sherpa-onnx，见 docs/quickstart.md 4.8"
+        )
     if not h["audio"] or not all(h["kinds"].values()):
         _say("缺的模型在服务端运行：python -m sc_analyzer models --download audio animation live_action")
     emit("ready", url=f"http://{host}:{actual}", port=actual)

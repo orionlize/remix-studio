@@ -16,6 +16,7 @@ import {
   AnalyzerError,
   type AudioRequest,
   AudioResult,
+  type Devices,
   type FacesRequest,
   FacesResult,
   type ProgressFn,
@@ -154,6 +155,14 @@ export class SidecarAnalyzer implements Analyzer {
       this.#version = String((JSON.parse(run.stdout) as { version: string }).version);
     }
     return this.#version;
+  }
+
+  /** 看 SC_FACE_DEVICE、SC_AUDIO_DEVICE（默认 auto）实际会用的设备。 */
+  async devices(): Promise<Devices> {
+    const run = await runSidecar(this.python, ["devices"]);
+    if (run.code !== 0) throw new AnalyzerError(`设备不可用：${run.error ?? run.tail.trim()}`);
+    const { faces, audio } = JSON.parse(run.stdout) as Devices;
+    return { faces, audio };
   }
 
   audio(req: AudioRequest): Promise<AudioResult> {

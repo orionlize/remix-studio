@@ -19,6 +19,7 @@ import {
   AnalyzerError,
   type AudioRequest,
   AudioResult,
+  type Devices,
   type FaceDetection,
   type FacesRequest,
   type FacesResult,
@@ -189,6 +190,11 @@ export class RemoteAnalyzer implements Analyzer {
   async version(): Promise<string> {
     this.#version ??= (await this.health()).version;
     return this.#version;
+  }
+
+  async devices(): Promise<Devices> {
+    const h = await this.health();
+    return { faces: h.device, audio: h.features.includes("audio") ? (h.audio_device ?? "cpu") : null };
   }
 
   /** 声音解析、人声分离要用：旧版服务只有人脸，缺模型时也在这里报。 */

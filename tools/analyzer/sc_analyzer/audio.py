@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import sherpa_onnx
@@ -16,9 +18,57 @@ from .progress import log, progress
 SR = 16000
 # 声纹特征至少要这么长才算数（秒）；更短的片段声纹不可靠
 MIN_EMBED_SECONDS = 0.5
-# 声音模型用什么算：cpu（默认）/ cuda（要装 CUDA 版 sherpa-onnx，没有时 sherpa-onnx 自己退回 CPU）。
-# 解析服务用 --audio-device 设，本地用环境变量 SC_AUDIO_DEVICE
-PROVIDER = os.environ.get("SC_AUDIO_DEVICE") or "cpu"
+
+# ---------------------------------------------------------------------------
+# 设备：sherpa-onnx 自带一份 onnxruntime，和人脸用的 onnxruntime 不是同一个，所以单独判断
+# ---------------------------------------------------------------------------
+
+AUDIO_DEVICES = ("auto", "cpu", "cuda", "coreml")
+# 人脸那边的 coreml-ane / coreml-gpu 在这里都当 coreml：sherpa-onnx 不让选计算单元，CoreML 自己分配
+_ALIASES = {"coreml-ane": "coreml", "coreml-gpu": "coreml"}
+_provider: str | None = None
+
+
+def backends() -> list[str]:
+    """sherpa-onnx 能用的后端。CUDA 版的 sherpa-onnx 会带 libonnxruntime_providers_cuda；
+    macOS 版带的是官方 onnxruntime，都编进了 CoreML。"""
+    out = ["cpu"]
+    pkg = Path(sherpa_onnx.__file__).parent
+    if next(pkg.rglob("libonnxruntime_providers_cuda*"), None) is not None:
+        out.append("cuda")
+    if sys.platform == "darwin":
+        out.append("coreml")
+    return out
+
+
+def resolve_device(device: str) -> str:
+    """auto：有 CUDA 用 CUDA，macOS 上用 CoreML（神经网络引擎 + GPU），否则 CPU。指定的设备不可用时抛 RuntimeError。"""
+    device = _ALIASES.get(device, device)
+    if device not in AUDIO_DEVICES:
+        raise RuntimeError(f"不认识的声音设备 {device}，可选：{' / '.join(AUDIO_DEVICES)}")
+    have = backends()
+    if device == "auto":
+        return "cuda" if "cuda" in have else "coreml" if "coreml" in have else "cpu"
+    if device == "cuda" and "cuda" not in have:
+        raise RuntimeError(
+            "sherpa-onnx 不是 CUDA 版：pip uninstall -y sherpa-onnx 后按 "
+            "https://k2-fsa.github.io/sherpa/onnx/cuda.html 安装带 +cuda 的版本（要和 CUDA / cuDNN 版本匹配）"
+        )
+    if device == "coreml" and "coreml" not in have:
+        raise RuntimeError("没有 CoreML 后端：只有 macOS 上有。Linux（包括装在 Mac 上的 Asahi Linux）用不了 Apple 的神经网络引擎")
+    return device
+
+
+def set_device(device: str) -> str:
+    global _provider
+    _provider = resolve_device(device)
+    return _provider
+
+
+def provider() -> str:
+    """声音模型实际用的设备。默认取环境变量 SC_AUDIO_DEVICE，再默认 auto。"""
+    return _provider or set_device(os.environ.get("SC_AUDIO_DEVICE") or "auto")
+
 
 
 def load_mono(path: str, expect_sr: int | None = None) -> tuple[np.ndarray, int]:
@@ -38,7 +88,7 @@ def _separator(threads: int) -> sherpa_onnx.OfflineSourceSeparation:
         model=sherpa_onnx.OfflineSourceSeparationModelConfig(
             uvr=sherpa_onnx.OfflineSourceSeparationUvrModelConfig(model=models.path("separator")),
             num_threads=threads,
-            provider=PROVIDER,
+            provider=provider(),
         )
     )
     return sherpa_onnx.OfflineSourceSeparation(config)
@@ -127,7 +177,7 @@ def tags(samples: np.ndarray, threads: int) -> dict | None:
         return None
     tagger = sherpa_onnx.AudioTagging(
         sherpa_onnx.AudioTaggingConfig(
-            model=sherpa_onnx.AudioTaggingModelConfig(ced=models.path("tagger", "model"), num_threads=threads, provider=PROVIDER),
+            model=sherpa_onnx.AudioTaggingModelConfig(ced=models.path("tagger", "model"), num_threads=threads, provider=provider()),
             labels=models.path("tagger", "labels"),
             top_k=527,
         )
@@ -181,9 +231,9 @@ def diarize(samples: np.ndarray, threads: int) -> list[tuple[float, float]] | No
                 model=models.path("segmentation", "model")
             ),
             num_threads=threads,
-            provider=PROVIDER,
+            provider=provider(),
         ),
-        embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=models.path("speaker"), num_threads=threads, provider=PROVIDER),
+        embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=models.path("speaker"), num_threads=threads, provider=provider()),
         clustering=sherpa_onnx.FastClusteringConfig(num_clusters=-1, threshold=DIARIZE_THRESHOLD),
         min_duration_on=0.2,
         min_duration_off=0.3,
@@ -234,7 +284,7 @@ def vad(samples: np.ndarray, threads: int) -> list[tuple[float, float]]:
     config.silero_vad.max_speech_duration = 12
     config.sample_rate = SR
     config.num_threads = threads
-    config.provider = PROVIDER
+    config.provider = provider()
     detector = sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=60)
     window = config.silero_vad.window_size
     spans: list[tuple[float, float]] = []
@@ -273,7 +323,7 @@ def transcribe(samples: np.ndarray, spans: list[tuple[float, float]], language: 
         model=models.path("asr", "model"),
         tokens=models.path("asr", "tokens"),
         num_threads=threads,
-        provider=PROVIDER,
+        provider=provider(),
         language=language or "auto",
         use_itn=True,
     )
@@ -325,7 +375,7 @@ def _join(tokens: tuple[str, ...]) -> str:
 def split_mixed(samples: np.ndarray, segments: list[Segment], threads: int) -> list[Segment]:
     """在标点或停顿处试切，前后两段声纹最不像的切点如果低于 MIXED_MAX_SIM，就切成两句（文字按逐字时间分）。"""
     extractor = sherpa_onnx.SpeakerEmbeddingExtractor(
-        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=models.path("speaker"), num_threads=threads, provider=PROVIDER)
+        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=models.path("speaker"), num_threads=threads, provider=provider())
     )
 
     def embed(a: float, b: float) -> np.ndarray:
@@ -381,7 +431,7 @@ WINDOW_HOP = 0.4
 
 def windows(samples: np.ndarray, segments: list[Segment], threads: int) -> list[dict | None]:
     extractor = sherpa_onnx.SpeakerEmbeddingExtractor(
-        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=models.path("speaker"), num_threads=threads, provider=PROVIDER)
+        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=models.path("speaker"), num_threads=threads, provider=provider())
     )
     out: list[dict | None] = []
     for n, seg in enumerate(segments):
@@ -420,7 +470,7 @@ def windows(samples: np.ndarray, segments: list[Segment], threads: int) -> list[
 
 def embeddings(samples: np.ndarray, spans: list[tuple[float, float]], threads: int) -> tuple[list[list[float] | None], int]:
     extractor = sherpa_onnx.SpeakerEmbeddingExtractor(
-        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=models.path("speaker"), num_threads=threads, provider=PROVIDER)
+        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=models.path("speaker"), num_threads=threads, provider=provider())
     )
     out: list[list[float] | None] = []
     for i, (start, end) in enumerate(spans):

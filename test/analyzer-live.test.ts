@@ -153,7 +153,7 @@ test("真实的人脸服务：令牌、加载模型、接口格式", { skip, tim
   }
 });
 
-test("设备对比：bench 跑通，没有 CoreML 时拒绝 coreml", { skip, timeout: 300_000 }, async () => {
+test("设备对比：人脸和声音的 bench 跑通，没有 CoreML 时拒绝 coreml", { skip, timeout: 300_000 }, async () => {
   const run = (args: string[]) =>
     new Promise<{ code: number | null; out: string }>((ok) => {
       const proc = spawn(python!, ["-m", "sc_analyzer", ...args], {
@@ -177,5 +177,12 @@ test("设备对比：bench 跑通，没有 CoreML 时拒绝 coreml", { skip, tim
     const serve = await run(["serve", "--port", "0", "--device", "coreml"]);
     assert.equal(serve.code, 2, serve.out);
     assert.match(serve.out, /没有 CoreML 后端/);
+    const audio = await run(["serve", "--port", "0", "--audio-device", "coreml"]);
+    assert.equal(audio.code, 2, audio.out);
+    assert.match(audio.out, /没有 CoreML 后端/);
   }
+  const audioBench = await run(["bench", "--audio", "--devices", "cpu", "--threads", "2"]);
+  assert.equal(audioBench.code, 0, audioBench.out);
+  assert.match(audioBench.out, /cpu\s+[\d.]+s\s+[\d.]+s\s+[\d.]+s\s+[\d.]+s/);
+  assert.doesNotMatch(audioBench.out, /"type": "progress"/);
 });

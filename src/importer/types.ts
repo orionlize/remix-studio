@@ -106,6 +106,13 @@ export interface FaceAnalyzer {
   /** 参与缓存键：解析进程升级后，旧的解析结果自动失效。 */
   version(): Promise<string>;
   faces(req: FacesRequest): Promise<FacesResult>;
+  /** 模型实际用的设备（cpu / cuda / coreml…），导入开始时打印出来。 */
+  devices?(): Promise<Devices>;
+}
+
+export interface Devices {
+  faces: string;
+  audio: string | null;
 }
 
 export interface Analyzer extends FaceAnalyzer {

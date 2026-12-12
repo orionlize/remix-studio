@@ -6,6 +6,8 @@
 - faces                              人脸检测与特征
 - serve [--host --port --token …]     解析服务（HTTP）：人脸、声音、人声分离都能交给它，见 server.py
 - bench [--frames … --devices …]      比较动画人脸模型在 CPU / CUDA / CoreML 上的速度和结果，见 bench.py
+- bench --audio [音频文件]            比较声音模型（标签、分割、识别、声纹、人声分离）在各设备上的速度和结果
+- devices                            本地解析实际会用的设备
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ def _write_json(path: str, data: object) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sc_analyzer")
-    parser.add_argument("command", choices=["models", "separate", "audio", "faces", "serve", "bench", "version"])
+    parser.add_argument("command", choices=["models", "separate", "audio", "faces", "serve", "bench", "version", "devices"])
     parser.add_argument("--request")
     parser.add_argument("--out")
     parser.add_argument("--download", nargs="*", help="要下载的模型组（audio / live_action / animation）或模型名")
@@ -42,15 +44,16 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument(
         "--device",
         default=os.environ.get("SC_FACE_DEVICE") or "auto",
-        help="auto（默认，有 CUDA 用 CUDA，否则 CPU）/ cpu / cuda / coreml / coreml-ane / coreml-gpu（后三个只在 macOS 上有）；"
+        help="人脸模型用什么算：auto（默认：有 CUDA 用 CUDA，macOS 上用 CoreML，否则 CPU）/ cpu / cuda / coreml / coreml-ane / coreml-gpu（后三个只在 macOS 上有）；"
         "也可以用环境变量 SC_FACE_DEVICE",
     )
     serve.add_argument("--preload", nargs="*", default=[], choices=["animation", "live_action"], help="启动时先加载的模型")
     serve.add_argument("--max-mb", type=int, default=32, help="单张图片、单个 JSON 请求的上限")
     serve.add_argument(
         "--audio-device",
-        default=os.environ.get("SC_AUDIO_DEVICE") or "cpu",
-        help="声音模型（识别、声纹、分割、人声分离）用什么算：cpu（默认）/ cuda（要装 CUDA 版 sherpa-onnx）；也可以用环境变量 SC_AUDIO_DEVICE",
+        default=os.environ.get("SC_AUDIO_DEVICE") or "auto",
+        help="声音模型（识别、声纹、分割、人声分离）用什么算：auto（默认：有 CUDA 用 CUDA，macOS 上用 CoreML，否则 CPU）"
+        "/ cpu / cuda（要装 CUDA 版 sherpa-onnx）/ coreml（只在 macOS 上有）；也可以用环境变量 SC_AUDIO_DEVICE",
     )
     serve.add_argument("--max-upload-mb", type=int, default=4096, help="单个上传音频的上限")
     serve.add_argument("--keep-hours", type=float, default=24, help="上传的音频和分离结果多久没用就删")
@@ -59,8 +62,18 @@ def main(argv: list[str] | None = None) -> int:
     bench.add_argument("--frames", nargs="*", default=[], help="用来测的帧：图片或目录；不给就用随机图（比不了人脸框）")
     bench.add_argument("--devices", nargs="*", help="要比较的设备，默认本机能用的全部")
     bench.add_argument("--limit", type=int, default=20, help="最多用多少张图（从给的帧里均匀抽）")
+    bench.add_argument("--audio", nargs="?", const="", default=None, metavar="音频文件",
+                       help="改成比较声音模型；不给文件就用模型自带的测试音频")
     args = parser.parse_args(argv)
 
+    if args.command == "bench" and args.audio is not None:
+        from .bench_audio import bench_audio
+
+        try:
+            return bench_audio(args.audio or None, args.devices, args.threads)
+        except RuntimeError as exc:
+            print(exc)
+            return 2
     if args.command == "bench":
         from .bench import bench as run_bench
 
@@ -85,6 +98,18 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "version":
         print(json.dumps({"version": __version__}))
+        return 0
+    if args.command == "devices":
+        # 本地解析实际会用的设备（看 SC_FACE_DEVICE、SC_AUDIO_DEVICE），设备不可用时报错
+        from . import audio
+        from .faces import default_device, resolve_device
+
+        try:
+            out = {"faces": resolve_device(default_device()), "audio": audio.provider(), "audio_backends": audio.backends()}
+        except RuntimeError as exc:
+            emit("error", message=str(exc))
+            return 1
+        print(json.dumps(out))
         return 0
     if args.command == "models":
         for item in args.download or []:

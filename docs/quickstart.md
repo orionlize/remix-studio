@@ -296,8 +296,9 @@ python3 -m venv .venv
 .venv/bin/pip install .
 .venv/bin/python -m sc_analyzer models --download audio animation live_action   # 约 600MB
 
-# 有 NVIDIA 显卡：换成 GPU 版 onnxruntime（要装好匹配的 CUDA 和 cuDNN）
+# 有 NVIDIA 显卡：人脸换成 GPU 版 onnxruntime，声音换成 CUDA 版 sherpa-onnx（都要和装好的 CUDA、cuDNN 版本匹配）
 .venv/bin/pip uninstall -y onnxruntime && .venv/bin/pip install onnxruntime-gpu
+.venv/bin/pip uninstall -y sherpa-onnx    # 再按 https://k2-fsa.github.io/sherpa/onnx/cuda.html 装带 +cuda 的版本
 
 # 生成一个令牌，两边要用同一个
 python3 -c "import secrets; print(secrets.token_urlsafe(24))"
@@ -306,20 +307,24 @@ SC_ANALYZER_SERVICE_TOKEN=<令牌> .venv/bin/python -m sc_analyzer serve --host 
 
 Windows 上把 `.venv/bin/python` 换成 `.venv\Scripts\python`，环境变量用 `set SC_ANALYZER_SERVICE_TOKEN=<令牌>` 单独设。
 
-- 启动日志会显示人脸、声音两边的模型是否就绪，各用什么设备算。缺模型时会提示下载命令。
-- 人脸只有动画的两个模型能用显卡或 CoreML（`--device`）。真人的 YuNet、SFace 走 OpenCV，在 CPU 上已经够快。
-- 声音模型默认用 CPU，线程数用 `--threads` 设，云服务器核多时调大。`--audio-device cuda` 让声音模型用显卡，但要先装 CUDA 版的 sherpa-onnx（见 sherpa-onnx 文档），没装时会退回 CPU。这条路还没实测过。
+- 启动日志会显示人脸、声音两边的模型是否就绪，各用什么设备算。缺模型时会提示下载命令。两边都在 CPU 上时会单独提醒。
+- 设备默认都是 `auto`：有 CUDA 用 CUDA，在 macOS 上用 CoreML（神经网络引擎和 GPU），都没有才用 CPU。人脸用 `--device` 指定，声音用 `--audio-device` 指定（`cpu` / `cuda` / `coreml`）。指定的设备用不了时，服务直接报错、不启动，不会悄悄退回 CPU。
+- 人脸只有动画的两个模型能用显卡或 CoreML。真人的 YuNet、SFace 走 OpenCV，在 CPU 上已经够快。
+- 声音这边最费时的是人声分离：在 CPU 上处理 1 分钟音频大约要 50 秒，识别、声纹加起来只要几秒。用 CPU 时，线程数用 `--threads` 设，云服务器核多就调大。
+- 导入开始时，本机会打印"推理设备：人脸 …，声音 …"，用来确认服务实际用的是什么设备。
 - 声音解析和人声分离在服务端排队，一次跑一个。别的项目在用时，本机会显示"排队中"。
 - 监听 `0.0.0.0`（让别的机器能连）时必须设令牌，否则不启动。防火墙要放行这个端口。
 - `--preload` 让启动时就加载人脸模型，第一帧不用等。
 
-**在 Mac 上用神经网络引擎**：M 系列芯片的神经网络引擎（ANE）和 GPU 只能在 macOS 里通过 CoreML 调用。Linux 上用不了，装在 Mac 上的 Asahi Linux 也一样：那里没有 CoreML，ANE 也只有实验性的第三方驱动。所以要在 macOS 里起解析服务。macOS 版的 onnxruntime 自带 CoreML，按上面的步骤安装即可，不用另装。
+**在 Mac 上用神经网络引擎**：M 系列芯片的神经网络引擎（ANE）和 GPU 只能在 macOS 里通过 CoreML 调用。Linux 上用不了，装在 Mac 上的 Asahi Linux 也一样：那里没有 CoreML，ANE 也只有实验性的第三方驱动。所以要在 macOS 里起解析服务。macOS 版的 onnxruntime 和 sherpa-onnx 都自带 CoreML，按上面的步骤安装即可，不用另装。
 
 ```bash
 # 先比一比：帧目录用本机导入时抽好的帧（项目目录/analysis/E01/frames/，拷过去），不给 --frames 就用随机图
 .venv/bin/python -m sc_analyzer bench --frames 帧目录
-# 按它最后一行的建议启动，例如
-SC_FACE_SERVICE_TOKEN=<令牌> .venv/bin/python -m sc_analyzer serve --host 0.0.0.0 --device coreml --preload animation
+# 声音模型也比一比：不给文件就用模型自带的中英文测试音频，也可以给一段原片的音频
+.venv/bin/python -m sc_analyzer bench --audio
+# 默认 auto 就会用 CoreML；哪边 bench 建议用 cpu，就单独指定，例如
+SC_ANALYZER_SERVICE_TOKEN=<令牌> .venv/bin/python -m sc_analyzer serve --host 0.0.0.0 --preload animation --audio-device cpu
 ```
 
 | `--device` | 用什么算 |
@@ -329,11 +334,12 @@ SC_FACE_SERVICE_TOKEN=<令牌> .venv/bin/python -m sc_analyzer serve --host 0.0.
 | `coreml-gpu` | GPU，不支持的部分回落到 CPU |
 
 - `bench` 先跑 CPU 当基准，再跑每种 CoreML 设置。它会列出检测每帧、特征每张脸的耗时，以及和 CPU 结果的差别：人脸框对不对得上，特征的余弦相似度最低是多少。最后给出建议。
-- 神经网络引擎和 GPU 用 fp16 计算，特征和 CPU 会有很小的差别。余弦在 0.99 以上就不影响聚类（聚类阈值是 0.65）。
-- `auto` 不会自动选 CoreML，因为它不一定比 CPU 快，以 `bench` 的结果为准。
+- `bench --audio` 分别计时声音事件标签、说话人分割、语音识别、声纹和人声分离，再和 CPU 比两样：识别出的文字是否相同，声纹的余弦相似度最低是多少。
+- 神经网络引擎和 GPU 用 fp16 计算，特征和 CPU 会有很小的差别。余弦在 0.99 以上就不影响聚类（人脸聚类阈值 0.72，声纹 0.55）。
+- CoreML 不一定比 CPU 快：模型里有它不支持的算子时，数据要在 CPU 和 CoreML 之间来回搬。语音识别用的是 int8 量化模型，大部分算子 CoreML 接不了，估计快不了多少。人声分离和声纹是 fp32 卷积模型，最有希望提速。以 `bench` 的结果为准。
 - 第一次启动要把模型转成 CoreML 格式，可能要几十秒甚至几分钟。转好的模型放在模型目录的 `coreml-cache/` 里，之后启动就快了。换了模型文件要删掉这个目录。
-- 整套工具都在 macOS 上跑、不用服务时，在 `.env` 里写 `SC_FACE_DEVICE=coreml`，本地解析也会用 CoreML。
-- 这部分还没在 Mac 上实测过。在 Linux 上做过静态检查：固定输入形状后，CoreML 能接下特征模型（CCIP）的全部算子（一个分区），检测模型约 99%。实际快多少，以 `bench` 为准。
+- 整套工具都在 macOS 上跑、不用服务时，本地解析默认也会用 CoreML。想固定某个设备，在 `.env` 里写 `SC_FACE_DEVICE`、`SC_AUDIO_DEVICE`。`pnpm sc analyzer status` 会显示本地实际用的设备。
+- 这部分还没在 Mac 上实测过，声音模型走 CoreML 也一样。在 Linux 上做过静态检查：固定输入形状后，CoreML 能接下特征模型（CCIP）的全部算子（一个分区），检测模型约 99%。实际快多少，以 `bench` 为准。
 
 **本机**：在 `.env` 里加上服务地址和同一个令牌，然后照常导入。
 

@@ -100,8 +100,8 @@ def default_device() -> str:
 def providers(device: str = "auto") -> list:
     """onnxruntime 的执行后端。
 
-    - auto：有 CUDA 用 CUDA（装的是 onnxruntime-gpu），否则 CPU。不会自动选 CoreML：
-      它不一定比 CPU 快，先在那台 Mac 上用 bench 比一下再指定。
+    - auto：有 CUDA 用 CUDA（装的是 onnxruntime-gpu），macOS 上用 CoreML（神经网络引擎、GPU、CPU 由 CoreML 分配），
+      否则 CPU。CoreML 在个别机器上可能反而慢，用 bench 比一下，慢就指定 cpu。
     - coreml / coreml-ane / coreml-gpu：macOS 上经 CoreML 用神经网络引擎或 GPU，CoreML 不支持的算子回落到 CPU。
     """
     import onnxruntime as ort
@@ -111,6 +111,8 @@ def providers(device: str = "auto") -> list:
     available = ort.get_available_providers()
     if device == "cpu":
         return ["CPUExecutionProvider"]
+    if device == "auto" and "CUDAExecutionProvider" not in available and "CoreMLExecutionProvider" in available:
+        device = "coreml"
     if device in COREML_UNITS:
         if "CoreMLExecutionProvider" not in available:
             raise RuntimeError(
@@ -142,7 +144,11 @@ def _provider_name(entry: str | tuple[str, dict]) -> str:
 def resolve_device(device: str) -> str:
     """动画模型实际会用的设备：cuda、coreml…（原样返回）或 cpu。设备不可用时抛 RuntimeError。"""
     first = _provider_name(providers(device)[0])
-    return {"CUDAExecutionProvider": "cuda", "CoreMLExecutionProvider": device}.get(first, "cpu")
+    return {"CUDAExecutionProvider": "cuda", "CoreMLExecutionProvider": _coreml_name(device)}.get(first, "cpu")
+
+
+def _coreml_name(device: str) -> str:
+    return device if device in COREML_UNITS else "coreml"
 
 
 class AnimationFaces:
@@ -178,7 +184,7 @@ class AnimationFaces:
         self.embedder = session("anime_embed", {"batch": 1})
         self.batch = 1 if self.static else self.BATCH
         first = self.embedder.get_providers()[0]
-        self.device = {"CUDAExecutionProvider": "cuda", "CoreMLExecutionProvider": device}.get(first, "cpu")
+        self.device = {"CUDAExecutionProvider": "cuda", "CoreMLExecutionProvider": _coreml_name(device)}.get(first, "cpu")
         self.det_input = self.detector.get_inputs()[0].name
         self.emb_input = self.embedder.get_inputs()[0].name
 
