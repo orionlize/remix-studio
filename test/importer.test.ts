@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage } from "node:http";
@@ -54,7 +55,7 @@ import {
   episodeNumber,
   Project,
 } from "../src/importer/project.ts";
-import { RemoteFaceAnalyzer } from "../src/importer/remote.ts";
+import { RemoteAnalyzer } from "../src/importer/remote.ts";
 import { applyReview, loadReview, proposeReview, Review } from "../src/importer/review.ts";
 import { runImport } from "../src/importer/run.ts";
 import { decodeSubtitleFile, parseSubtitles, parseTime, pickLanguage } from "../src/importer/subtitles.ts";
@@ -1064,22 +1065,32 @@ async function makeEpisode(dir: string, name: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// 人脸服务（另一台机器上的 python -m sc_analyzer serve）
+// 解析服务（另一台机器上的 python -m sc_analyzer serve）
 // ---------------------------------------------------------------------------
 
 interface FakeService {
   url: string;
-  seen: { path: string; auth: string | undefined }[];
+  seen: { method: string; path: string; auth: string | undefined }[];
+  files: Map<string, Buffer>;
   close: () => Promise<void>;
 }
 
-/** 假的人脸服务：红色画面是甲、其他颜色是乙；failFirst 个请求先回 500。 */
-async function fakeFaceService({
+/**
+ * 假的解析服务。人脸：红色画面是甲、其他颜色是乙；failFirst 个人脸请求先回 500。
+ * 声音和人声分离交给 FakeAnalyzer，结果和本地一样；legacy 模拟只有人脸的旧版服务。
+ */
+async function fakeService({
   token = "t0k",
   failFirst = 0,
   kinds = { animation: true, live_action: true },
+  legacy = false,
+  failJob = false,
 } = {}) {
   const seen: FakeService["seen"] = [];
+  const files = new Map<string, Buffer>();
+  const jobs = new Map<string, { polls: number; result?: unknown; error?: string }>();
+  const backend = new FakeAnalyzer(1);
+  const work = await tmpDir();
   let failures = failFirst;
   const body = (req: IncomingMessage) =>
     new Promise<Buffer>((ok) => {
@@ -1087,15 +1098,92 @@ async function fakeFaceService({
       req.on("data", (c: Buffer) => chunks.push(c));
       req.on("end", () => ok(Buffer.concat(chunks)));
     });
+  const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+  const runJob = async (command: string, request: Record<string, unknown>) => {
+    if (failJob) return { error: "RuntimeError: 模型炸了" };
+    if (command === "audio") {
+      const mix = join(work, "mix.wav");
+      await writeFile(mix, files.get(request.mix as string)!);
+      return {
+        result: {
+          ...(await backend.audio({ ...(request as unknown as AudioRequest), mix, threads: 1 })),
+          version: "fake-1",
+        },
+      };
+    }
+    const items = request.items as { input: string }[];
+    return {
+      result: {
+        items: items.map((it) => ({ output: it.input, duration: 1, vocals_rms_db: -20, snr_db: 18 })),
+      },
+    };
+  };
   const server = createServer(async (req, res) => {
     const data = await body(req);
-    seen.push({ path: req.url ?? "", auth: req.headers.authorization });
+    const url = req.url ?? "";
+    seen.push({ method: req.method ?? "", path: url, auth: req.headers.authorization });
     const send = (status: number, payload: unknown) => {
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(payload));
     };
     if (req.headers.authorization !== `Bearer ${token}`) return send(401, { error: "令牌不对" });
-    if (req.url === "/v1/health") return send(200, { version: "fake-1", device: "cpu", kinds });
+    if (url === "/v1/health")
+      return send(
+        200,
+        legacy
+          ? { version: "fake-1", device: "cpu", kinds }
+          : {
+              version: "fake-1",
+              device: "cpu",
+              kinds,
+              features: ["faces", "audio", "separate"],
+              audio: true,
+              audio_models: { vad: true, asr: true, speaker: true, separator: true },
+              audio_device: "cuda",
+              jobs: { queued: 0, running: null },
+            },
+      );
+    const file = /^\/v1\/files\/([0-9a-f]{64})$/.exec(url);
+    if (file && !legacy) {
+      const id = file[1]!;
+      if (req.method === "PUT") {
+        if (sha(data) !== id) return send(400, { error: "sha256 对不上" });
+        files.set(id, data);
+        return send(200, { id, size: data.length });
+      }
+      if (!files.has(id)) return send(404, { error: "没有" });
+      if (req.method === "HEAD") return send(200, { id });
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      return res.end(files.get(id));
+    }
+    if (url === "/v1/jobs" && req.method === "POST" && !legacy) {
+      const { command, request } = JSON.parse(data.toString());
+      const id = `job${jobs.size + 1}`;
+      jobs.set(id, { polls: 0, ...(await runJob(command, request)) });
+      return send(200, { id });
+    }
+    const job = /^\/v1\/jobs\/(\w+)\?since=(\d+)$/.exec(url);
+    if (job && !legacy) {
+      const j = jobs.get(job[1]!);
+      if (!j) return send(404, { error: "没有这个任务" });
+      // 第一次轮询：还在跑，带进度和一条日志
+      if (j.polls++ === 0)
+        return send(200, {
+          status: "running",
+          progress: { stage: "语音识别", done: 1, total: 2 },
+          logs: ["切出 3 段语音"].slice(Number(job[2])),
+          log_count: 1,
+        });
+      return send(200, {
+        status: j.error ? "error" : "done",
+        progress: null,
+        logs: [],
+        log_count: 1,
+        result: j.result,
+        error: j.error,
+      });
+    }
+    if (!url.startsWith("/v1/faces")) return send(404, { error: "没有这个接口" });
     if (failures-- > 0) return send(500, { error: "暂时出错" });
     const pic = draw.decode(data);
     const [r, g] = draw.pixelAt(pic, 5, 5);
@@ -1116,9 +1204,97 @@ async function fakeFaceService({
   return {
     url: `http://127.0.0.1:${port}/`,
     seen,
+    files,
     close: () => new Promise<void>((ok) => server.close(() => ok())),
   } satisfies FakeService;
 }
+
+describe("解析服务：声音和人声分离", () => {
+  test("音频按 sha256 上传、已有就跳过；轮询任务，转发进度和日志", async () => {
+    const dir = await tmpDir();
+    const mix = join(dir, "mix16k.wav");
+    await writeFile(mix, Buffer.from("RIFF-fake-audio"));
+    const svc = await fakeService();
+    const logs: string[] = [];
+    const stages: string[] = [];
+    try {
+      const remote = new RemoteAnalyzer({
+        url: svc.url,
+        token: "t0k",
+        pollMs: 5,
+        onLog: (m) => logs.push(m),
+        onProgress: (stage) => stages.push(stage),
+      });
+      const req = {
+        mix,
+        segments: [
+          { start: 0.3, end: 4.7, text: "甲：今天的风有点大。" },
+          { start: 5.3, end: 9.7, text: "乙：那就早点回去吧。" },
+        ],
+        language: "zh",
+        threads: 1,
+      };
+      const r1 = await remote.audio(req);
+      assert.equal(r1.segments.length, 2);
+      assert.equal(r1.segmenter, "subtitles");
+      assert.equal(r1.segments[1]!.embedding!.indexOf(Math.max(...r1.segments[1]!.embedding!)), 1);
+      assert.ok(logs.includes("切出 3 段语音"), logs.join("\n"));
+      assert.ok(stages.includes("语音识别（远程）"), stages.join(","));
+      const puts = () => svc.seen.filter((x) => x.method === "PUT").length;
+      assert.equal(puts(), 1);
+      await remote.audio(req); // 同一份音频：只问一下，不再上传
+      assert.equal(puts(), 1);
+      assert.equal(svc.seen.filter((x) => x.method === "HEAD").length, 2);
+    } finally {
+      await svc.close();
+    }
+  });
+
+  test("人声分离：上传片段、下载人声到指定位置", async () => {
+    const dir = await tmpDir();
+    const items = [];
+    for (const i of [0, 1]) {
+      const input = join(dir, `${i}.wav`);
+      await writeFile(input, Buffer.from(`clip-${i}`));
+      items.push({ input, output: join(dir, "out", `${i}.vocals.wav`) });
+    }
+    const svc = await fakeService();
+    try {
+      const remote = new RemoteAnalyzer({ url: svc.url, token: "t0k", pollMs: 5 });
+      const result = await remote.separate(items, 4);
+      assert.deepEqual(
+        result.map((r) => [r.output, r.snr_db]),
+        items.map((it) => [it.output, 18]),
+      );
+      assert.equal(readFileSync(items[1]!.output, "utf8"), "clip-1");
+      assert.deepEqual(await remote.separate([], 4), []);
+    } finally {
+      await svc.close();
+    }
+  });
+
+  test("旧版服务、任务失败都给出明确的错误", async () => {
+    const dir = await tmpDir();
+    const mix = join(dir, "mix16k.wav");
+    await writeFile(mix, Buffer.from("RIFF"));
+    const req = { mix, segments: null, language: null, threads: 1 };
+    const old = await fakeService({ legacy: true });
+    try {
+      await assert.rejects(new RemoteAnalyzer({ url: old.url, token: "t0k" }).audio(req), /旧版的人脸服务/);
+    } finally {
+      await old.close();
+    }
+    const broken = await fakeService({ failJob: true });
+    try {
+      await assert.rejects(
+        new RemoteAnalyzer({ url: broken.url, token: "t0k", pollMs: 5 }).audio(req),
+        /解析服务 audio 失败：RuntimeError: 模型炸了/,
+      );
+    } finally {
+      await broken.close();
+    }
+  });
+});
 
 describe("人脸服务", () => {
   test("逐帧上传、本机裁小图、结果按帧顺序；5xx 自动重试", async () => {
@@ -1135,10 +1311,10 @@ describe("人脸服务", () => {
       await writeFile(path, draw.toJpeg(draw.canvas([320, 240], color), 90));
       frames.push({ id: `E01-f0000${i + 1}`, path });
     }
-    const svc = await fakeFaceService({ failFirst: 1 });
+    const svc = await fakeService({ failFirst: 1 });
     const logs: string[] = [];
     try {
-      const remote = new RemoteFaceAnalyzer({
+      const remote = new RemoteAnalyzer({
         url: svc.url,
         token: "t0k",
         concurrency: 2,
@@ -1181,9 +1357,9 @@ describe("人脸服务", () => {
   });
 
   test("令牌不对、连不上、服务端缺模型都给出明确的错误", async () => {
-    const svc = await fakeFaceService({ kinds: { animation: false, live_action: true } });
+    const svc = await fakeService({ kinds: { animation: false, live_action: true } });
     try {
-      await assert.rejects(new RemoteFaceAnalyzer({ url: svc.url, token: "wrong" }).version(), /令牌不对/);
+      await assert.rejects(new RemoteAnalyzer({ url: svc.url, token: "wrong" }).version(), /令牌不对/);
       const req = {
         frames: [],
         kind: "animation" as const,
@@ -1194,14 +1370,14 @@ describe("人脸服务", () => {
         threads: 1,
       };
       await assert.rejects(
-        new RemoteFaceAnalyzer({ url: svc.url, token: "t0k" }).faces(req),
-        /没有 animation 的模型/,
+        new RemoteAnalyzer({ url: svc.url, token: "t0k" }).faces(req),
+        /没有 animation 的人脸模型/,
       );
     } finally {
       await svc.close();
     }
-    await assert.rejects(new RemoteFaceAnalyzer({ url: svc.url, retries: 0 }).version(), /连不上人脸服务/);
-    assert.throws(() => new RemoteFaceAnalyzer({ url: "192.168.1.2:8765" }), /http:\/\//);
+    await assert.rejects(new RemoteAnalyzer({ url: svc.url, retries: 0 }).version(), /连不上解析服务/);
+    assert.throws(() => new RemoteAnalyzer({ url: "192.168.1.2:8765" }), /http:\/\//);
   });
 });
 
@@ -1339,14 +1515,14 @@ describe("导入流程", () => {
   }, async () => {
     const dir = await tmpDir();
     await makeEpisode(dir, "ep01");
-    const svc = await fakeFaceService();
+    const svc = await fakeService();
     try {
       const result = await runImport({
         projectDir: join(dir, "proj"),
         videos: [join(dir, "ep01.mp4")],
         kind: "animation",
         analyzer: null,
-        faceAnalyzer: new RemoteFaceAnalyzer({ url: svc.url, token: "t0k" }),
+        faceAnalyzer: new RemoteAnalyzer({ url: svc.url, token: "t0k" }),
         frameInterval: 1,
         until: "analyze",
         log: quiet,
@@ -1366,12 +1542,52 @@ describe("导入流程", () => {
         runImport({
           projectDir: join(dir, "proj"),
           analyzer: null,
-          faceAnalyzer: new RemoteFaceAnalyzer({ url: svc.url, token: "wrong" }),
+          faceAnalyzer: new RemoteAnalyzer({ url: svc.url, token: "wrong" }),
           until: "analyze",
           log: quiet,
         }),
         /令牌不对/,
       );
+    } finally {
+      await svc.close();
+    }
+  });
+
+  test("模型推理全部交给解析服务：声纹、人脸、人声分离和本地一样", {
+    skip: !hasFfmpeg && "需要 ffmpeg",
+    timeout: 120_000,
+  }, async () => {
+    const dir = await tmpDir();
+    await makeEpisode(dir, "ep01");
+    const svc = await fakeService();
+    try {
+      const remote = new RemoteAnalyzer({ url: svc.url, token: "t0k", pollMs: 5 });
+      const opts = {
+        projectDir: join(dir, "proj"),
+        analyzer: remote,
+        frameInterval: 1,
+        until: "analyze" as const,
+        log: quiet,
+      };
+      const result = await runImport({ ...opts, videos: [join(dir, "ep01.mp4")], kind: "animation" });
+      assert.deepEqual(
+        result.source.utterances.map((u) => [u.speaker_cluster, u.face_cluster]),
+        [
+          ["SPK_0", "FACE_0"],
+          ["SPK_1", "FACE_1"],
+          ["SPK_0", "FACE_0"],
+        ],
+      );
+      const samples = result.source.speaker_clusters.flatMap((c) => c.samples);
+      assert.ok(samples.length > 0 && samples.every((x) => x.snr_db === 18));
+      for (const x of samples) assert.ok(existsSync(join(dir, "proj", x.path)), x.path);
+      assert.ok(svc.seen.some((x) => x.path.startsWith("/v1/faces")));
+      // 重跑全走缓存：不再提交任务
+      const jobs = () => svc.seen.filter((x) => x.method === "POST" && x.path === "/v1/jobs").length;
+      const before = jobs();
+      assert.equal(before, 2); // 声音解析 + 样本分离
+      await runImport(opts);
+      assert.equal(jobs(), before);
     } finally {
       await svc.close();
     }

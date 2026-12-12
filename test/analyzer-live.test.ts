@@ -2,7 +2,8 @@
  * 真实的本地解析进程（tools/analyzer）。默认跳过；装好之后这样跑：
  *   pnpm test:analyzer
  * 用 SenseVoice 模型自带的英文、中文测试音频拼一段两人对话，检查识别、声纹聚类和人声分离；
- * 再起一个真的人脸服务，检查令牌、模型加载和接口格式；最后跑一遍设备对比（bench）。
+ * 再起一个真的解析服务，检查令牌、模型加载、接口格式，以及声音解析和人声分离走服务时和本地结果一致；
+ * 最后跑一遍设备对比（bench）。
  */
 
 import assert from "node:assert/strict";
@@ -11,7 +12,7 @@ import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { RemoteFaceAnalyzer } from "../src/importer/remote.ts";
+import { RemoteAnalyzer } from "../src/importer/remote.ts";
 import { runImport } from "../src/importer/run.ts";
 import { ANALYZER_DIR, findPython, models, SidecarAnalyzer } from "../src/importer/sidecar.ts";
 import * as draw from "../src/media/draw.ts";
@@ -25,13 +26,12 @@ const skip = !process.env.SC_ANALYZER_LIVE
     ? "没有装本地解析进程：pnpm sc analyzer setup"
     : false;
 
-test("真实解析：两个人轮流说话", { skip, timeout: 600_000 }, async () => {
+/** 两人对话的测试视频：0–9 秒红底 + 英文，9–17 秒蓝底 + 中文，17–26 秒红底 + 英文。 */
+async function makeDialog(dir: string): Promise<string> {
   const status = await models(python!);
   const wavs = join(status.models.asr!.path, "test_wavs");
   assert.ok(existsSync(join(wavs, "en.wav")), "SenseVoice 模型目录里没有 test_wavs");
-  const dir = await tmpDir();
   const video = join(dir, "第1集.mp4");
-  // 0–9 秒红底 + 英文，9–17 秒蓝底 + 中文，17–26 秒红底 + 英文
   // biome-ignore format: 参数成对排列更好读
   await runFfmpeg(
     "-f", "lavfi", "-i", "color=c=red:s=320x240:r=10:d=9",
@@ -43,6 +43,12 @@ test("真实解析：两个人轮流说话", { skip, timeout: 600_000 }, async (
       "[5:a]adelay=18000|18000[c];[a][b][c]amix=inputs=3:normalize=0,apad=whole_dur=26[out]",
     "-map", "[v]", "-map", "[out]", "-t", "26", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", video,
   );
+  return video;
+}
+
+test("真实解析：两个人轮流说话", { skip, timeout: 600_000 }, async () => {
+  const dir = await tmpDir();
+  const video = await makeDialog(dir);
   const result = await runImport({
     projectDir: join(dir, "proj"),
     videos: [video],
@@ -64,28 +70,68 @@ test("真实解析：两个人轮流说话", { skip, timeout: 600_000 }, async (
   assert.ok(sample && sample.snr_db !== null, "样本经过了人声分离");
 });
 
-test("真实的人脸服务：令牌、加载模型、接口格式", { skip, timeout: 300_000 }, async () => {
+/** 起一个真的解析服务（端口自动分配，工作目录放临时目录），返回地址。 */
+async function startService(args: string[]) {
+  const work = await tmpDir();
   const proc = spawn(
     python!,
-    ["-m", "sc_analyzer", "serve", "--host", "127.0.0.1", "--port", "0", "--token", "live"],
+    ["-m", "sc_analyzer", "serve", "--host", "127.0.0.1", "--port", "0", "--work-dir", work, ...args],
     {
       cwd: ANALYZER_DIR,
       stdio: ["ignore", "ignore", "pipe"],
       env: { ...process.env, PYTHONUNBUFFERED: "1" },
     },
   );
-  try {
-    const url = await new Promise<string>((ok, fail) => {
-      let buf = "";
-      proc.stderr.on("data", (chunk: Buffer) => {
-        buf += chunk.toString();
-        const m = /"type": "ready", "url": "([^"]+)"/.exec(buf);
-        if (m) ok(m[1]!);
-      });
-      proc.on("exit", (code) => fail(new Error(`服务没起来（退出码 ${code}）：${buf}`)));
+  const url = await new Promise<string>((ok, fail) => {
+    let buf = "";
+    proc.stderr.on("data", (chunk: Buffer) => {
+      buf += chunk.toString();
+      const m = /"type": "ready", "url": "([^"]+)"/.exec(buf);
+      if (m) ok(m[1]!);
     });
-    await assert.rejects(new RemoteFaceAnalyzer({ url, token: "nope" }).version(), /令牌不对/);
-    const remote = new RemoteFaceAnalyzer({ url, token: "live" });
+    proc.on("exit", (code) => fail(new Error(`服务没起来（退出码 ${code}）：${buf}`)));
+  });
+  return { proc, url };
+}
+
+test("真实的解析服务：声音解析、人声分离和本地结果一致", { skip, timeout: 900_000 }, async () => {
+  const dir = await tmpDir();
+  const video = await makeDialog(dir);
+  const base = {
+    videos: [video],
+    kind: "animation" as const,
+    until: "analyze" as const,
+    threads: 4,
+    log: () => {},
+  };
+  const local = await runImport({
+    ...base,
+    projectDir: join(dir, "local"),
+    analyzer: new SidecarAnalyzer({ python: python! }),
+  });
+  const { proc, url } = await startService(["--token", "live"]);
+  try {
+    const remote = new RemoteAnalyzer({ url, token: "live" });
+    const health = await remote.health();
+    assert.ok(health.features.includes("audio") && health.audio, JSON.stringify(health));
+    const result = await runImport({ ...base, projectDir: join(dir, "remote"), analyzer: remote });
+    const pick = (r: typeof local) =>
+      r.source.utterances.map((u) => [u.text, u.speaker_cluster, u.face_cluster]);
+    assert.deepEqual(pick(result), pick(local));
+    assert.equal(result.source.speaker_clusters.length, 2);
+    const sample = result.source.speaker_clusters[0]!.samples[0];
+    assert.ok(sample && sample.snr_db !== null, "样本经过了服务端的人声分离");
+    assert.ok(existsSync(join(dir, "remote", sample.path)));
+  } finally {
+    proc.kill();
+  }
+});
+
+test("真实的人脸服务：令牌、加载模型、接口格式", { skip, timeout: 300_000 }, async () => {
+  const { proc, url } = await startService(["--token", "live"]);
+  try {
+    await assert.rejects(new RemoteAnalyzer({ url, token: "nope" }).version(), /令牌不对/);
+    const remote = new RemoteAnalyzer({ url, token: "live" });
     const health = await remote.health();
     assert.equal(health.kinds.animation, true);
     const dir = await tmpDir();

@@ -86,7 +86,7 @@ pnpm sc minimax voices --type system
 
 | 阶段 | 做什么 | 花钱吗 |
 |---|---|---|
-| 本地解析 | 镜头切分、抽帧、台词（字幕或语音识别）、声纹聚类、人脸聚类、原声样本 | 不花钱，全在本机 CPU 上跑 |
+| 本地解析 | 镜头切分、抽帧、台词（字幕或语音识别）、声纹聚类、人脸聚类、原声样本 | 不花钱。默认在本机 CPU 上跑，模型推理也可以交给云服务器（4.8） |
 | 设定抽取 | 逐集概括剧情，推断每个聚类是谁，整理角色、世界观、场景、事件 | 对话模型：每集一次，全剧再一次 |
 | 资产库 | 每个角色一张设定图、一个设计音色 | 图像和音色设计，按角色数计费 |
 
@@ -277,14 +277,16 @@ projects/某剧/
 - `00_source/voices` 里的原声样本、克隆参考音频，以及原片截图，只能用于本地创作参考，不要随作品发布。
 - 精简版报告不含音频，但含原片截图和人脸小图，转发前请注意。
 
-### 4.8 把人脸识别放到另一台机器上
+### 4.8 把模型推理放到云服务器或另一台机器上
 
-人脸检测和角色特征最费时（CPU 上一集要 6–7 分钟），可以交给另一台机器跑，比如装了 ComfyUI、有显卡的那台。分工是这样的：
+人脸检测和特征、语音识别、说话人分割、声纹、声音事件标签、人声分离都是模型推理，在 CPU 上一集要十几分钟。这些都可以交给另一台机器跑，比如云服务器，或者装了 ComfyUI、有显卡的那台。分工是这样的：
 
 | 在哪 | 做什么 |
 |---|---|
-| 人脸服务（另一台机器） | 只做模型推理：收到一帧图片，返回人脸框、分数、清晰度和特征向量。不存任何图片 |
-| 本机 | 抽帧、裁人脸小图、聚类、出报告，和原来一样。每帧上传一次，24 分钟的一集约 70MB |
+| 解析服务（另一台机器） | 只做模型推理。人脸：收到一帧图片，返回人脸框、分数、清晰度和特征向量，不存图片。声音：收到 16kHz 音频，返回台词、时间、情绪、声纹和声音事件。人声分离：收到片段，返回人声 |
+| 本机 | 用 ffmpeg 抽帧、抽音频、切镜头，裁人脸小图，然后聚类、出报告，和原来一样 |
+
+24 分钟的一集大约要上传这么多：每帧一次共约 70MB，16kHz 混音约 46MB，每个候选样本几百 KB。用了 `--separate full` 时，还要传约 250MB 的 44.1kHz 立体声，再下载回人声。音频按内容的 sha256 存在服务端，重跑或断线重试时不会重复上传。上传的音频和分离结果超过 24 小时没用就自动删掉，时长用 `--keep-hours` 改。
 
 **服务端**（只需要 Python 3.10 以上，以及仓库里的 `tools/analyzer` 目录）：
 
@@ -292,23 +294,26 @@ projects/某剧/
 cd tools/analyzer
 python3 -m venv .venv
 .venv/bin/pip install .
-.venv/bin/python -m sc_analyzer models --download animation live_action   # 约 235MB
+.venv/bin/python -m sc_analyzer models --download audio animation live_action   # 约 600MB
 
 # 有 NVIDIA 显卡：换成 GPU 版 onnxruntime（要装好匹配的 CUDA 和 cuDNN）
 .venv/bin/pip uninstall -y onnxruntime && .venv/bin/pip install onnxruntime-gpu
 
 # 生成一个令牌，两边要用同一个
 python3 -c "import secrets; print(secrets.token_urlsafe(24))"
-SC_FACE_SERVICE_TOKEN=<令牌> .venv/bin/python -m sc_analyzer serve --host 0.0.0.0 --port 8765 --preload animation
+SC_ANALYZER_SERVICE_TOKEN=<令牌> .venv/bin/python -m sc_analyzer serve --host 0.0.0.0 --port 8765 --preload animation
 ```
 
-Windows 上把 `.venv/bin/python` 换成 `.venv\Scripts\python`，环境变量用 `set SC_FACE_SERVICE_TOKEN=<令牌>` 单独设。
+Windows 上把 `.venv/bin/python` 换成 `.venv\Scripts\python`，环境变量用 `set SC_ANALYZER_SERVICE_TOKEN=<令牌>` 单独设。
 
-- 启动日志会显示用的是 `cuda` 还是 `cpu`。只有动画的两个模型能用显卡或 CoreML，真人的 YuNet、SFace 走 OpenCV，在 CPU 上已经够快。
+- 启动日志会显示人脸、声音两边的模型是否就绪，各用什么设备算。缺模型时会提示下载命令。
+- 人脸只有动画的两个模型能用显卡或 CoreML（`--device`）。真人的 YuNet、SFace 走 OpenCV，在 CPU 上已经够快。
+- 声音模型默认用 CPU，线程数用 `--threads` 设，云服务器核多时调大。`--audio-device cuda` 让声音模型用显卡，但要先装 CUDA 版的 sherpa-onnx（见 sherpa-onnx 文档），没装时会退回 CPU。这条路还没实测过。
+- 声音解析和人声分离在服务端排队，一次跑一个。别的项目在用时，本机会显示"排队中"。
 - 监听 `0.0.0.0`（让别的机器能连）时必须设令牌，否则不启动。防火墙要放行这个端口。
-- `--preload` 让启动时就加载模型，第一帧不用等。
+- `--preload` 让启动时就加载人脸模型，第一帧不用等。
 
-**在 Mac 上用神经网络引擎**：M 系列芯片的神经网络引擎（ANE）和 GPU 只能在 macOS 里通过 CoreML 调用。Linux 上用不了，装在 Mac 上的 Asahi Linux 也一样：那里没有 CoreML，ANE 也只有实验性的第三方驱动。所以要在 macOS 里起人脸服务。macOS 版的 onnxruntime 自带 CoreML，按上面的步骤安装即可，不用另装。
+**在 Mac 上用神经网络引擎**：M 系列芯片的神经网络引擎（ANE）和 GPU 只能在 macOS 里通过 CoreML 调用。Linux 上用不了，装在 Mac 上的 Asahi Linux 也一样：那里没有 CoreML，ANE 也只有实验性的第三方驱动。所以要在 macOS 里起解析服务。macOS 版的 onnxruntime 自带 CoreML，按上面的步骤安装即可，不用另装。
 
 ```bash
 # 先比一比：帧目录用本机导入时抽好的帧（项目目录/analysis/E01/frames/，拷过去），不给 --frames 就用随机图
@@ -333,26 +338,28 @@ SC_FACE_SERVICE_TOKEN=<令牌> .venv/bin/python -m sc_analyzer serve --host 0.0.
 **本机**：在 `.env` 里加上服务地址和同一个令牌，然后照常导入。
 
 ```bash
-SC_FACE_SERVICE=http://192.168.1.20:8765
-SC_FACE_SERVICE_TOKEN=<令牌>
+SC_ANALYZER_SERVICE=http://192.168.1.20:8765
+SC_ANALYZER_SERVICE_TOKEN=<令牌>
 ```
 
 ```bash
-pnpm sc analyzer status          # 第一行显示人脸服务的版本、设备、可用模型
-pnpm sc import projects/某剧 …   # 人脸这一步自动交给服务
+pnpm sc analyzer status          # 显示解析服务的版本，人脸、声音各个模型是否就绪
+pnpm sc import projects/某剧 …   # 人脸、声音、人声分离都自动交给服务
 ```
 
-- 临时用别的地址：`--face-service http://…`。
-- 语音识别、声纹、人声分离仍在本机跑。本机不装 Python 也行：加 `--analyzer none`，台词只用字幕，人脸照样走服务。
-- 服务端和本机是同一版代码时，结果和本地跑一致（实测同样 20 帧、44 张脸，框完全相同，特征的余弦相似度不低于 0.99999），所以已有的人脸缓存继续有效，换过去不会重算。
-- 地址或令牌不对时，导入一开始就报错，不会等前面的语音识别跑完。
+- 设了 `SC_ANALYZER_SERVICE` 时，`--analyzer` 默认就是 `remote`。临时换地址用 `--analyzer-service http://…`，临时改回本机用 `--analyzer local`。
+- 本机不用装 Python 和模型，只要 Node 和 ffmpeg。
+- 服务端和本机是同一版代码时，结果和本地跑完全一致：实测同一段两人对话，台词、说话人、人脸聚类都相同。所以已有的缓存继续有效，换过去不会重算。
+- 地址或令牌不对时，导入一开始就报错，不会等抽帧跑完。
+- 服务端还是旧版时（只有人脸），走到声音那一步会报"旧版的人脸服务"。更新服务端的 `tools/analyzer`，然后重启服务。
+- 旧的 `SC_FACE_SERVICE`、`SC_FACE_SERVICE_TOKEN` 和 `--face-service` 还能用，只是只把人脸交出去，声音仍按 `--analyzer` 跑。两个都设了时，人脸走 `SC_FACE_SERVICE`。
 
-**安全**：服务没有 HTTPS，传的是原片画面。只在自己的局域网、SSH 隧道或 Tailscale 这类私有网络里用，不要暴露到公网。用 SSH 隧道时，服务端监听本机即可：
+**安全**：服务没有 HTTPS，传的是原片画面和声音。只在自己的局域网、SSH 隧道或 Tailscale 这类私有网络里用，不要暴露到公网。放在云服务器上时，用 SSH 隧道最省事，服务端监听本机即可，安全组也不用开端口：
 
 ```bash
 # 服务端
 .venv/bin/python -m sc_analyzer serve --port 8765
-# 本机：把本机的 8765 转发到服务端；.env 里写 SC_FACE_SERVICE=http://127.0.0.1:8765
+# 本机：把本机的 8765 转发到服务端；.env 里写 SC_ANALYZER_SERVICE=http://127.0.0.1:8765
 ssh -N -L 8765:127.0.0.1:8765 用户名@服务端地址
 ```
 
@@ -458,7 +465,7 @@ pnpm sc minimax video-status <task_id>   # 成功时自动下载
 |---|---|---|
 | `pnpm demo` | 离线跑完整流水线 | `-o <目录>` |
 | `pnpm sc analyzer setup` | 安装本地解析：虚拟环境、依赖、模型 | `--python`、`--models` |
-| `pnpm sc analyzer status` | 检查本地解析和模型 | |
+| `pnpm sc analyzer status` | 检查本地解析和模型；设了 `SC_ANALYZER_SERVICE` 时也检查解析服务 | `--analyzer-service` |
 | `pnpm sc import <项目> [视频…]` | 导入原作视频，生成资产库 | `--kind`、`--lang`、`--until`、`--approve`、`--subs` |
 | `pnpm sc minimax chat <提示词>` | 对话 | `--effort`、`--system`、`--show-reasoning` |
 | `pnpm sc minimax voices` | 列出音色 | `--type system / voice_cloning / voice_generation` |
@@ -496,8 +503,10 @@ pnpm sc minimax video-status <task_id>   # 成功时自动下载
 | 片头曲的歌手成了一个说话人 | 没装声音事件标签模型；或者这首歌说唱、念白多，被当成了对白 | 运行 `pnpm sc analyzer setup` 补模型；还认不出就用 `--exclude 0-1:30` 手动排除 |
 | 一个说话人簇里混着好几个人的台词 | 从旧版升级，没装说话人分割模型，退回了按停顿切句 | 运行 `pnpm sc analyzer setup` 后重跑（只重跑声音解析，人脸用缓存） |
 | 同一个动画角色被分成好几个 `FACE_*` | 表情、幼年版、Q 版差别大 | 看报告里"可能是同一个人"，在 `review.json` 里把几个聚类写进同一个角色 |
-| `连不上人脸服务` | 服务没启动，地址、端口不对，或防火墙挡住了 | 在服务端看启动日志；在本机 `curl http://地址:8765/v1/health` 试一下（会回 401，说明通了） |
-| `人脸服务拒绝了请求：令牌不对` | 两边的 `SC_FACE_SERVICE_TOKEN` 不一样 | 改成同一个 |
-| `没有 CoreML 后端` | 在 Linux 上（包括装在 Mac 上的 Asahi Linux）用了 `--device coreml` | CoreML 只有 macOS 上有。Linux 上用 `cpu`，或者把人脸服务放到 macOS 里（见 4.8） |
+| `连不上解析服务` | 服务没启动，地址、端口不对，或防火墙挡住了 | 在服务端看启动日志；在本机 `curl http://地址:8765/v1/health` 试一下（会回 401，说明通了） |
+| `解析服务拒绝了请求：令牌不对` | 两边的 `SC_ANALYZER_SERVICE_TOKEN` 不一样 | 改成同一个 |
+| `是旧版的人脸服务，不能做声音解析` | 服务端的 `tools/analyzer` 还是旧代码 | 更新服务端代码，重启 `serve` |
+| `没有这个任务：可能服务端重启过` | 声音解析跑到一半，服务端重启了 | 重跑同一条导入命令，已上传的音频不会再传 |
+| `没有 CoreML 后端` | 在 Linux 上（包括装在 Mac 上的 Asahi Linux）用了 `--device coreml` | CoreML 只有 macOS 上有。Linux 上用 `cpu`，或者把解析服务放到 macOS 里（见 4.8） |
 | 用了 CoreML 反而比 CPU 慢 | 模型有一部分 CoreML 接不了，数据在 CPU 和 CoreML 之间来回搬 | 用 `bench` 试试 `coreml-gpu`、`coreml-ane`，都不快就用 `cpu` |
 | `analyzer status` 里动画的两个模型打叉 | 从旧版升级，新模型还没下载 | 再运行一次 `pnpm sc analyzer setup`（约 195MB） |

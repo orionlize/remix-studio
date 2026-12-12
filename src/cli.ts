@@ -15,7 +15,7 @@ import { Command, InvalidArgumentError, Option } from "commander";
 import { loadDotenv } from "./config.ts";
 import { runDemo } from "./demo/runner.ts";
 import { parseExcludeSpec } from "./importer/exclude.ts";
-import { faceServiceFromEnv } from "./importer/remote.ts";
+import { analyzerServiceFromEnv, faceServiceFromEnv } from "./importer/remote.ts";
 import { DEFAULTS, runImport } from "./importer/run.ts";
 import { ANALYZER_DIR, findPython, models, SidecarAnalyzer, venvPython } from "./importer/sidecar.ts";
 import { AnalyzerError, type ProgressFn } from "./importer/types.ts";
@@ -148,9 +148,15 @@ export function buildProgram(): Command {
         .default(DEFAULTS.separate),
     )
     .addOption(
-      new Option("--analyzer <mode>", "本地解析：local 用 tools/analyzer / none 只用字幕")
-        .choices(["local", "none"])
-        .default("local"),
+      new Option(
+        "--analyzer <mode>",
+        "模型推理在哪跑：local 本机的 tools/analyzer / remote 解析服务（云服务器、有显卡的机器）/ none 只用字幕；" +
+          "默认设了 SC_ANALYZER_SERVICE 就用 remote，否则 local",
+      ).choices(["local", "remote", "none"]),
+    )
+    .option(
+      "--analyzer-service <url>",
+      "解析服务地址：人脸、声音解析、人声分离都交给它（默认读 SC_ANALYZER_SERVICE；令牌放 .env 的 SC_ANALYZER_SERVICE_TOKEN）",
     )
     .addOption(
       new Option(
@@ -176,7 +182,7 @@ export function buildProgram(): Command {
     )
     .option(
       "--face-service <url>",
-      "人脸检测与特征交给另一台机器上的人脸服务（默认读 SC_FACE_SERVICE；令牌放 .env 的 SC_FACE_SERVICE_TOKEN）",
+      "只把人脸检测与特征交给另一台机器上的服务，声音仍按 --analyzer（默认读 SC_FACE_SERVICE；令牌放 .env 的 SC_FACE_SERVICE_TOKEN）",
     )
     .option(
       "--exclude <ranges>",
@@ -186,15 +192,21 @@ export function buildProgram(): Command {
     )
     .action(async (projectDir: string, videos: string[], opts) => {
       const printer = progressPrinter();
+      const hooks = { onProgress: printer.progress, onLog: (m: string) => printer.log(`    ${m}`) };
+      const serviceUrl: string | undefined = opts.analyzerService ?? process.env.SC_ANALYZER_SERVICE;
+      const mode: string = opts.analyzer ?? (serviceUrl ? "remote" : "local");
+      if (mode === "remote" && !serviceUrl)
+        throw new Error(
+          "--analyzer remote 需要解析服务地址：--analyzer-service http://… 或 .env 里的 SC_ANALYZER_SERVICE",
+        );
       const analyzer =
-        opts.analyzer === "none"
+        mode === "none"
           ? null
-          : new SidecarAnalyzer({ onProgress: printer.progress, onLog: (m) => printer.log(`    ${m}`) });
+          : mode === "remote"
+            ? analyzerServiceFromEnv(serviceUrl, hooks)
+            : new SidecarAnalyzer(hooks);
       const lang = opts.lang === undefined ? undefined : opts.lang === "auto" ? null : String(opts.lang);
-      const faceAnalyzer = faceServiceFromEnv(opts.faceService ?? process.env.SC_FACE_SERVICE, {
-        onProgress: printer.progress,
-        onLog: (m) => printer.log(`    ${m}`),
-      });
+      const faceAnalyzer = faceServiceFromEnv(opts.faceService ?? process.env.SC_FACE_SERVICE, hooks);
       await runImport({
         projectDir,
         videos,
@@ -221,7 +233,7 @@ export function buildProgram(): Command {
 
   const an = program
     .command("analyzer")
-    .description("本地解析进程（Python：语音识别、声纹、人脸、人声分离）");
+    .description("解析进程（Python：语音识别、声纹、人脸、人声分离），本机跑或做成解析服务给别的机器用");
 
   an.command("setup")
     .description(
@@ -265,23 +277,43 @@ export function buildProgram(): Command {
     });
 
   an.command("status")
-    .description("检查本地解析进程和模型；设了 SC_FACE_SERVICE 时也检查人脸服务")
+    .description("检查本地解析进程和模型；设了 SC_ANALYZER_SERVICE / SC_FACE_SERVICE 时也检查解析服务")
+    .option("--analyzer-service <url>", "检查这个解析服务（默认读 SC_ANALYZER_SERVICE）")
     .option("--face-service <url>", "检查这个人脸服务（默认读 SC_FACE_SERVICE）")
     .action(async (opts) => {
-      const service = faceServiceFromEnv(opts.faceService ?? process.env.SC_FACE_SERVICE);
-      if (service) {
+      const services = [
+        ["解析服务", analyzerServiceFromEnv(opts.analyzerService ?? process.env.SC_ANALYZER_SERVICE)],
+        ["人脸服务", faceServiceFromEnv(opts.faceService ?? process.env.SC_FACE_SERVICE)],
+      ] as const;
+      let remoteOnly = false;
+      for (const [label, service] of services) {
+        if (!service) continue;
         try {
           const h = await service.health();
+          const mark = (ok: boolean | undefined) => (ok ? "✔" : "✘");
           const kinds = Object.entries(h.kinds)
-            .map(([k, ok]) => `${ok ? "✔" : "✘"} ${k}`)
+            .map(([k, ok]) => `${mark(ok)} ${k}`)
             .join("  ");
-          console.log(`人脸服务：${service.url}　版本 ${h.version}　设备 ${h.device}　${kinds}`);
+          console.log(`${label}：${service.url}　版本 ${h.version}`);
+          console.log(`  人脸（${h.device}）：${kinds}`);
+          if (h.features.includes("audio")) {
+            const audio = Object.entries(h.audio_models)
+              .map(([k, ok]) => `${mark(ok)} ${k}`)
+              .join("  ");
+            const busy = h.jobs ? `　排队 ${h.jobs.queued}${h.jobs.running ? "，有任务在跑" : ""}` : "";
+            console.log(`  声音（${h.audio_device ?? "cpu"}）：${audio}${busy}`);
+          } else console.log("  声音：旧版服务只有人脸，更新服务端 tools/analyzer 后重启");
+          if (label === "解析服务") remoteOnly = true;
         } catch (err) {
           console.log(`✘ ${(err as Error).message}`);
           process.exitCode = 1;
         }
       }
       const python = findPython();
+      if (!python && remoteOnly) {
+        console.log("本机没有装解析进程：导入时模型推理全部走解析服务");
+        return;
+      }
       if (!python) {
         console.log("没有找到本地解析进程。运行：pnpm sc analyzer setup");
         process.exitCode = 1;

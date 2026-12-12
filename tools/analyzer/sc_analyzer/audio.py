@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 
@@ -15,6 +16,9 @@ from .progress import log, progress
 SR = 16000
 # 声纹特征至少要这么长才算数（秒）；更短的片段声纹不可靠
 MIN_EMBED_SECONDS = 0.5
+# 声音模型用什么算：cpu（默认）/ cuda（要装 CUDA 版 sherpa-onnx，没有时 sherpa-onnx 自己退回 CPU）。
+# 解析服务用 --audio-device 设，本地用环境变量 SC_AUDIO_DEVICE
+PROVIDER = os.environ.get("SC_AUDIO_DEVICE") or "cpu"
 
 
 def load_mono(path: str, expect_sr: int | None = None) -> tuple[np.ndarray, int]:
@@ -34,6 +38,7 @@ def _separator(threads: int) -> sherpa_onnx.OfflineSourceSeparation:
         model=sherpa_onnx.OfflineSourceSeparationModelConfig(
             uvr=sherpa_onnx.OfflineSourceSeparationUvrModelConfig(model=models.path("separator")),
             num_threads=threads,
+            provider=PROVIDER,
         )
     )
     return sherpa_onnx.OfflineSourceSeparation(config)
@@ -122,7 +127,7 @@ def tags(samples: np.ndarray, threads: int) -> dict | None:
         return None
     tagger = sherpa_onnx.AudioTagging(
         sherpa_onnx.AudioTaggingConfig(
-            model=sherpa_onnx.AudioTaggingModelConfig(ced=models.path("tagger", "model"), num_threads=threads),
+            model=sherpa_onnx.AudioTaggingModelConfig(ced=models.path("tagger", "model"), num_threads=threads, provider=PROVIDER),
             labels=models.path("tagger", "labels"),
             top_k=527,
         )
@@ -176,8 +181,9 @@ def diarize(samples: np.ndarray, threads: int) -> list[tuple[float, float]] | No
                 model=models.path("segmentation", "model")
             ),
             num_threads=threads,
+            provider=PROVIDER,
         ),
-        embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=models.path("speaker"), num_threads=threads),
+        embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=models.path("speaker"), num_threads=threads, provider=PROVIDER),
         clustering=sherpa_onnx.FastClusteringConfig(num_clusters=-1, threshold=DIARIZE_THRESHOLD),
         min_duration_on=0.2,
         min_duration_off=0.3,
@@ -228,6 +234,7 @@ def vad(samples: np.ndarray, threads: int) -> list[tuple[float, float]]:
     config.silero_vad.max_speech_duration = 12
     config.sample_rate = SR
     config.num_threads = threads
+    config.provider = PROVIDER
     detector = sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=60)
     window = config.silero_vad.window_size
     spans: list[tuple[float, float]] = []
@@ -266,6 +273,7 @@ def transcribe(samples: np.ndarray, spans: list[tuple[float, float]], language: 
         model=models.path("asr", "model"),
         tokens=models.path("asr", "tokens"),
         num_threads=threads,
+        provider=PROVIDER,
         language=language or "auto",
         use_itn=True,
     )
@@ -317,7 +325,7 @@ def _join(tokens: tuple[str, ...]) -> str:
 def split_mixed(samples: np.ndarray, segments: list[Segment], threads: int) -> list[Segment]:
     """在标点或停顿处试切，前后两段声纹最不像的切点如果低于 MIXED_MAX_SIM，就切成两句（文字按逐字时间分）。"""
     extractor = sherpa_onnx.SpeakerEmbeddingExtractor(
-        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=models.path("speaker"), num_threads=threads)
+        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=models.path("speaker"), num_threads=threads, provider=PROVIDER)
     )
 
     def embed(a: float, b: float) -> np.ndarray:
@@ -373,7 +381,7 @@ WINDOW_HOP = 0.4
 
 def windows(samples: np.ndarray, segments: list[Segment], threads: int) -> list[dict | None]:
     extractor = sherpa_onnx.SpeakerEmbeddingExtractor(
-        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=models.path("speaker"), num_threads=threads)
+        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=models.path("speaker"), num_threads=threads, provider=PROVIDER)
     )
     out: list[dict | None] = []
     for n, seg in enumerate(segments):
@@ -412,7 +420,7 @@ def windows(samples: np.ndarray, segments: list[Segment], threads: int) -> list[
 
 def embeddings(samples: np.ndarray, spans: list[tuple[float, float]], threads: int) -> tuple[list[list[float] | None], int]:
     extractor = sherpa_onnx.SpeakerEmbeddingExtractor(
-        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=models.path("speaker"), num_threads=threads)
+        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=models.path("speaker"), num_threads=threads, provider=PROVIDER)
     )
     out: list[list[float] | None] = []
     for i, (start, end) in enumerate(spans):

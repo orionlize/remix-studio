@@ -4,7 +4,7 @@
 - separate                           人声分离（批量：items=[{input, output}]）
 - audio                              语音检测、识别、声纹、质量
 - faces                              人脸检测与特征
-- serve [--host --port --token …]     人脸服务（HTTP），给别的机器调用，见 server.py
+- serve [--host --port --token …]     解析服务（HTTP）：人脸、声音、人声分离都能交给它，见 server.py
 - bench [--frames … --devices …]      比较动画人脸模型在 CPU / CUDA / CoreML 上的速度和结果，见 bench.py
 """
 
@@ -34,10 +34,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--request")
     parser.add_argument("--out")
     parser.add_argument("--download", nargs="*", help="要下载的模型组（audio / live_action / animation）或模型名")
-    serve = parser.add_argument_group("serve（人脸服务）")
+    serve = parser.add_argument_group("serve（解析服务）")
     serve.add_argument("--host", default="127.0.0.1", help="监听地址；给别的机器用写 0.0.0.0（必须设令牌）")
     serve.add_argument("--port", type=int, default=8765)
-    serve.add_argument("--token", help="访问令牌，也可以用环境变量 SC_FACE_SERVICE_TOKEN")
+    serve.add_argument("--token", help="访问令牌，也可以用环境变量 SC_ANALYZER_SERVICE_TOKEN（旧名 SC_FACE_SERVICE_TOKEN 也认）")
     serve.add_argument("--threads", type=int, default=min(8, os.cpu_count() or 4))
     serve.add_argument(
         "--device",
@@ -46,7 +46,15 @@ def main(argv: list[str] | None = None) -> int:
         "也可以用环境变量 SC_FACE_DEVICE",
     )
     serve.add_argument("--preload", nargs="*", default=[], choices=["animation", "live_action"], help="启动时先加载的模型")
-    serve.add_argument("--max-mb", type=int, default=32, help="单张图片上限")
+    serve.add_argument("--max-mb", type=int, default=32, help="单张图片、单个 JSON 请求的上限")
+    serve.add_argument(
+        "--audio-device",
+        default=os.environ.get("SC_AUDIO_DEVICE") or "cpu",
+        help="声音模型（识别、声纹、分割、人声分离）用什么算：cpu（默认）/ cuda（要装 CUDA 版 sherpa-onnx）；也可以用环境变量 SC_AUDIO_DEVICE",
+    )
+    serve.add_argument("--max-upload-mb", type=int, default=4096, help="单个上传音频的上限")
+    serve.add_argument("--keep-hours", type=float, default=24, help="上传的音频和分离结果多久没用就删")
+    serve.add_argument("--work-dir", help="存放上传音频的目录，默认 SC_SERVICE_DIR 或 ~/.cache/second-create/service")
     bench = parser.add_argument_group("bench（设备对比）")
     bench.add_argument("--frames", nargs="*", default=[], help="用来测的帧：图片或目录；不给就用随机图（比不了人脸框）")
     bench.add_argument("--devices", nargs="*", help="要比较的设备，默认本机能用的全部")
@@ -61,7 +69,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "serve":
         from .server import serve as run_server
 
-        return run_server(args.host, args.port, args.token, args.threads, args.device, args.preload, args.max_mb)
+        return run_server(
+            args.host,
+            args.port,
+            args.token,
+            args.threads,
+            args.device,
+            args.preload,
+            args.max_mb,
+            audio_device=args.audio_device,
+            max_upload_mb=args.max_upload_mb,
+            keep_hours=args.keep_hours,
+            work_dir=args.work_dir,
+        )
 
     if args.command == "version":
         print(json.dumps({"version": __version__}))

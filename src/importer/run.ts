@@ -16,6 +16,7 @@ import { analyzeEpisode, hash, type SeparateMode } from "./analyze.ts";
 import { assemble } from "./assemble.ts";
 import type { ExcludeSpec } from "./exclude.ts";
 import { addEpisodes, applyExcludes, expandVideos, loadProject, Project, saveProject } from "./project.ts";
+import { RemoteAnalyzer } from "./remote.ts";
 import { type ImportStage, writeImportReports } from "./report.ts";
 import { applyReview, loadReview, proposeReview, type ReviewState } from "./review.ts";
 import type { Analyzer, FaceAnalyzer } from "./types.ts";
@@ -129,18 +130,21 @@ export async function runImport(options: ImportOptions): Promise<ImportResult> {
   if (!opts.analyzer) {
     log(
       faceAnalyzer
-        ? "提示：没有启用本地解析（--analyzer none），只用字幕做台词，没有声纹和原声样本；人脸用人脸服务"
-        : "提示：没有启用本地解析（--analyzer none），只用字幕做台词，没有声纹、人脸聚类和原声样本",
+        ? "提示：没有启用声音解析（--analyzer none），只用字幕做台词，没有声纹和原声样本；人脸用人脸服务"
+        : "提示：没有启用解析（--analyzer none），只用字幕做台词，没有声纹、人脸聚类和原声样本",
     );
+  } else if (opts.analyzer instanceof RemoteAnalyzer) {
+    // 先连一次：地址或令牌不对时马上报错，不用等抽帧、抽音频
+    await opts.analyzer.version();
+    log(`模型推理（声音、人声分离${opts.faceAnalyzer ? "" : "、人脸"}）用${opts.analyzer.name}`);
   }
   if (opts.faceAnalyzer) {
-    // 先连一次：地址或令牌不对时马上报错，不用等前面的语音识别跑完
     await opts.faceAnalyzer.version();
     log(`人脸检测与特征用${opts.faceAnalyzer.name}`);
   }
 
-  // 1. 逐集本地解析
-  log(`[1/4] 本地解析：${project.episodes.length} 集`);
+  // 1. 逐集解析
+  log(`[1/4] 解析：${project.episodes.length} 集`);
   const analyses = [];
   for (const ep of project.episodes) {
     analyses.push(
