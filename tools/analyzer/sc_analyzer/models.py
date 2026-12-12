@@ -47,6 +47,7 @@ MODELS: dict[str, ModelSpec] = {
             {"model": "model.int8.onnx", "tokens": "tokens.txt"},
             archive=True,
         ),
+        # 注意：sherpa-onnx 的发布标签本身就拼成 recongition（上游笔误），改成 recognition 反而 404
         ModelSpec(
             "speaker",
             "声纹特征（3D-Speaker CAM++，中英）",
@@ -121,7 +122,11 @@ def path(name: str, key: str | None = None) -> str:
 
 def _fetch(url: str, dest: Path, label: str) -> None:
     req = urllib.request.Request(url, headers={"User-Agent": "second-create-analyzer"})
-    with urllib.request.urlopen(req, timeout=60) as resp, dest.open("wb") as fh:
+    try:
+        resp = urllib.request.urlopen(req, timeout=60)
+    except OSError as exc:  # HTTPError / URLError / 超时都是 OSError
+        raise RuntimeError(f"下载 {label} 失败：{exc}\n地址：{url}\n连不上可以手动下载，放到 {models_dir()}") from exc
+    with resp, dest.open("wb") as fh:
         total = int(resp.headers.get("Content-Length") or 0)
         done = 0
         while chunk := resp.read(1 << 20):
