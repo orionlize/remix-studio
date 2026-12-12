@@ -1,4 +1,4 @@
-"""声音：人声分离、语音活动检测、语音识别（带情绪）、声纹特征、片段质量。"""
+"""声音：人声分离、声音事件标签（说话 / 唱歌 / 音乐）、说话人分割、语音识别（带情绪）、声纹特征、片段质量。"""
 
 from __future__ import annotations
 
@@ -100,6 +100,105 @@ def separate(items: list[dict], threads: int, chunk_s: float = 30.0, overlap_s: 
             }
         )
     return results  # 最后一块处理完时 tick 已经报过 100%
+
+
+# ---------------------------------------------------------------------------
+# 声音事件标签：每秒一个点，说话、唱歌、音乐各自的概率
+# ---------------------------------------------------------------------------
+
+TAG_WINDOW = 2.0  # 秒
+TAG_HOP = 1.0
+_SPEECH = ("Speech", "Male speech, man speaking", "Female speech, woman speaking", "Child speech, kid speaking",
+           "Narration, monologue", "Conversation")
+_SINGING = ("Singing", "Male singing", "Female singing", "Child singing", "Choir", "Synthetic singing", "Rapping")
+_MUSIC = ("Music",)
+
+
+def tags(samples: np.ndarray, threads: int) -> dict | None:
+    """在混音上按 2 秒窗、1 秒步长打标签。动画里对白底下几乎一直有配乐，所以看的是"说话"压没压过"音乐"：
+    片头片尾曲、插曲、纯配乐段说话概率在 0.1 以下，有配乐的对白一般在 0.3 以上。没有模型时返回 None。"""
+    if not models.is_ready(models.MODELS["tagger"]):
+        log("缺少声音事件标签模型（tagger），认不出片头片尾曲和歌声；运行 pnpm sc analyzer setup 补上")
+        return None
+    tagger = sherpa_onnx.AudioTagging(
+        sherpa_onnx.AudioTaggingConfig(
+            model=sherpa_onnx.AudioTaggingModelConfig(ced=models.path("tagger", "model"), num_threads=threads),
+            labels=models.path("tagger", "labels"),
+            top_k=527,
+        )
+    )
+    win, hop = int(TAG_WINDOW * SR), int(TAG_HOP * SR)
+    starts = list(range(0, max(len(samples) - win, 0) + 1, hop))
+    out: dict[str, list[float]] = {"speech": [], "singing": [], "music": []}
+    for i, a in enumerate(starts):
+        stream = tagger.create_stream()
+        stream.accept_waveform(SR, samples[a : a + win])
+        prob = {e.name: e.prob for e in tagger.compute(stream)}
+        for key, names in (("speech", _SPEECH), ("singing", _SINGING), ("music", _MUSIC)):
+            out[key].append(round(max(prob.get(n, 0.0) for n in names), 3))
+        if i % 60 == 0 or i == len(starts) - 1:
+            progress("声音事件", i + 1, len(starts))
+    return {"hop": TAG_HOP, "window": TAG_WINDOW, **out}
+
+
+def span_probs(timeline: dict | None, start: float, end: float) -> tuple[float | None, float | None]:
+    """一段时间里说话、音乐的平均概率（和这段重叠的窗口取平均）。"""
+    if not timeline or not timeline["speech"]:
+        return None, None
+    hop, win, n = timeline["hop"], timeline["window"], len(timeline["speech"])
+    # 第 i 个窗口覆盖 [i·hop, i·hop + window)
+    a = min(n - 1, max(0, int(np.floor((start - win) / hop)) + 1))
+    b = min(n, max(a + 1, int(np.ceil(end / hop))))
+    return (
+        round(float(np.mean(timeline["speech"][a:b])), 3),
+        round(float(np.mean(timeline["music"][a:b])), 3),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 说话人分割：按换人说话的位置切句，一句里只有一个人，声纹才不会混
+# ---------------------------------------------------------------------------
+
+# 分割自带的聚类只用来定边界（阈值放得很细，宁可多切），谁是谁由主程序跨集聚类决定
+DIARIZE_THRESHOLD = 0.5
+MERGE_GAP = 0.4  # 同一个人、间隔不到这么久的相邻段合成一句
+MIN_TURN = 0.3
+
+
+def diarize(samples: np.ndarray, threads: int) -> list[tuple[float, float]] | None:
+    """说话段（开始、结束）。没有模型时返回 None，调用方退回语音活动检测。"""
+    if not models.is_ready(models.MODELS["segmentation"]):
+        log("缺少说话人分割模型（segmentation），退回按停顿切句，多人连续对话会切成一句；运行 pnpm sc analyzer setup 补上")
+        return None
+    config = sherpa_onnx.OfflineSpeakerDiarizationConfig(
+        segmentation=sherpa_onnx.OfflineSpeakerSegmentationModelConfig(
+            pyannote=sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(
+                model=models.path("segmentation", "model")
+            ),
+            num_threads=threads,
+        ),
+        embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=models.path("speaker"), num_threads=threads),
+        clustering=sherpa_onnx.FastClusteringConfig(num_clusters=-1, threshold=DIARIZE_THRESHOLD),
+        min_duration_on=0.2,
+        min_duration_off=0.3,
+    )
+    sd = sherpa_onnx.OfflineSpeakerDiarization(config)
+    if sd.sample_rate != SR:
+        raise RuntimeError(f"说话人分割要 {sd.sample_rate}Hz，输入是 {SR}Hz")
+
+    def callback(done: int, total: int) -> int:
+        progress("说话人分割", done, total)
+        return 0
+
+    result = sd.process(samples, callback=callback).sort_by_start_time()
+    turns: list[list] = []
+    for seg in result:
+        last = turns[-1] if turns else None
+        if last and last[2] == seg.speaker and seg.start - last[1] < MERGE_GAP:
+            last[1] = max(last[1], seg.end)
+        else:
+            turns.append([seg.start, seg.end, seg.speaker])
+    return [(float(a), float(b)) for a, b, _ in turns if b - a >= MIN_TURN]
 
 
 # ---------------------------------------------------------------------------
@@ -237,7 +336,8 @@ def analyze(request: dict) -> dict:
     """一集的声音解析。
 
     请求：mix（16k 单声道混音）、vocals（可选，16k 单声道人声）、segments（可选，字幕给出的时间段和文本）、
-    language、threads。没有 segments 时先做语音检测和识别。
+    language、threads。没有 segments 时先按说话人分割切句（没有分割模型就按停顿切），再识别。
+    每句附带说话、音乐的概率，另外返回整集的声音事件时间线，主程序用它认出片头片尾曲和插曲。
     """
     threads = int(request.get("threads") or 4)
     mix, _ = load_mono(request["mix"], SR)
@@ -246,10 +346,17 @@ def analyze(request: dict) -> dict:
         voice, _ = load_mono(request["vocals"], SR)
         n = min(len(voice), len(mix))
         voice, mix = voice[:n], mix[:n]
+    # 标签在混音上打：分离后的人声里配乐没了，唱歌和说话反而不好分
+    timeline = tags(mix, threads)
     given = request.get("segments")
+    segmenter = "subtitles"
     if given is None:
-        spans = vad(voice, threads)
-        log(f"检测到 {len(spans)} 段语音")
+        spans = diarize(voice, threads)
+        segmenter = "diarization"
+        if spans is None:
+            spans = vad(voice, threads)
+            segmenter = "vad"
+        log(f"切出 {len(spans)} 段语音")
         segments = transcribe(voice, spans, request.get("language") or "auto", threads)
     else:
         segments = [Segment(float(s["start"]), float(s["end"]), s.get("text", "")) for s in given]
@@ -259,6 +366,7 @@ def analyze(request: dict) -> dict:
     result = []
     for seg, vec in zip(segments, vectors, strict=True):
         q = quality(voice, mix if has_vocals else None, seg.start, seg.end)
+        speech_p, music_p = span_probs(timeline, seg.start, seg.end)
         result.append(
             {
                 "start": round(seg.start, 3),
@@ -268,7 +376,15 @@ def analyze(request: dict) -> dict:
                 "emotion": seg.emotion,
                 "event": seg.event,
                 "embedding": vec,
+                "speech_prob": speech_p,
+                "music_prob": music_p,
                 **q,
             }
         )
-    return {"segments": result, "embedding_dim": dim, "asr": given is None}
+    return {
+        "segments": result,
+        "embedding_dim": dim,
+        "asr": given is None,
+        "segmenter": segmenter,
+        "tags": timeline,
+    }

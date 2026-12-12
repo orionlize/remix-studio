@@ -61,17 +61,19 @@ export interface ImportResult {
 
 /**
  * 默认阈值（见 docs/quickstart.md 的说明）。
- * 人脸：真人（SFace）在公开人脸上实测；动画（CCIP）在一集 24 分钟的日本动画上实测：
- * 余弦 0.65 时主要角色各成一簇，再低会把穿同样校服的路人并到一起；
+ * 人脸：真人（SFace）在公开人脸上实测；动画（CCIP）在两部日本动画上实测：
+ * 0.65（CCIP 官方判同一角色的阈值，差异 0.178）用平均链接聚类时，零星路人会一个接一个串成一大簇，
+ * 还会混进主角的簇；0.72 时路人基本分开，主角只在画风差别大（Q 版、幼年）时拆开，靠"可能是同一个人"合并；
  * 检测分数 0.5、清晰度 150 以下的多是模糊、背景小人和误检。
+ * 声纹：按说话人分割切句后，0.5 会把音色相近的两个女声并成一簇，0.58 会把同一个人拆开，取 0.55。
  */
 export const DEFAULTS = {
   separate: "samples" as SeparateMode,
   sceneThreshold: 0.3,
   minShot: 0.6,
   frameInterval: 2,
-  speakerThreshold: 0.5,
-  faceThreshold: { live_action: 0.45, animation: 0.65 } as Record<Kind, number>,
+  speakerThreshold: 0.55,
+  faceThreshold: { live_action: 0.45, animation: 0.72 } as Record<Kind, number>,
   faceMinSize: 40,
   faceMinScore: { live_action: 0.8, animation: 0.5 } as Record<Kind, number>,
   faceMinSharpness: { live_action: 0, animation: 150 } as Record<Kind, number>,

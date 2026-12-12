@@ -5,6 +5,8 @@
  * - 静止长镜头：30 秒以上画面不动，只排除人脸（台词保留，可能是旁白配静图）；
  * - 多集重复的片段：片头曲、片尾曲（三集以上都有，或两集里出现在相近位置）每集都排除；
  *   前情提要（只和另一集重复、位置不同）只在后一集排除。
+ * - 歌曲和纯配乐段：声音事件标签里连续 30 秒以上音乐为主、几乎没人说话（只导入一集也认得出片头片尾曲），
+ *   人脸和台词都排除；不到 30 秒的不排除整段，只在汇总时丢掉其中说话概率很低的"台词"（歌词、配乐被误识别）。
  *
  * 画面比对用每个采样帧的 32×18 灰度缩略图（签名），差异 = 平均绝对差 / 255。
  */
@@ -12,7 +14,7 @@
 export const SIG_W = 32;
 export const SIG_H = 18;
 
-export type ExcludeReason = "manual" | "static_edge" | "static_shot" | "opening_ending" | "recap";
+export type ExcludeReason = "manual" | "static_edge" | "static_shot" | "opening_ending" | "recap" | "song";
 
 export interface ExcludedRange {
   start: number;
@@ -26,6 +28,7 @@ export const REASON_LABEL: Record<ExcludeReason, string> = {
   static_shot: "静止长镜头（只排除人脸）",
   opening_ending: "片头曲 / 片尾曲",
   recap: "前情提要",
+  song: "片头曲 / 片尾曲 / 插曲（音乐为主、没人说话）",
 };
 
 /** 只排除人脸、保留台词的原因。 */
@@ -202,6 +205,66 @@ export function staticLongShots(
   return shots
     .filter((s, i) => still[i] && s.end - s.start >= minLength)
     .map((s) => ({ start: s.start, end: s.end, reason: "static_shot" as const }));
+}
+
+// ---------------------------------------------------------------------------
+// 歌曲、纯配乐、非台词
+// ---------------------------------------------------------------------------
+
+export interface TagTimeline {
+  hop: number;
+  window: number;
+  speech: readonly number[];
+  music: readonly number[];
+}
+
+/**
+ * 音乐为主、没人说话的连续段：每个窗口说话概率低于 maxSpeech、音乐概率不低于 minMusic，
+ * 中间断开不超过 maxGap 秒（歌里的间奏、一两句旁白）也连起来，合计不少于 minRun 秒。
+ * 实测（日本动画）：片头片尾曲说话概率 0.02–0.08、音乐 0.5–0.7；有配乐的对白说话概率 0.3 以上。
+ */
+export function musicRuns(
+  tags: TagTimeline,
+  { maxSpeech = 0.15, minMusic = 0.3, minRun = 30, maxGap = 4 } = {},
+): ExcludedRange[] {
+  const out: ExcludedRange[] = [];
+  let start: number | null = null;
+  let last = 0; // 最近一个音乐窗口的结束
+  const close = () => {
+    if (start !== null && last - start >= minRun) out.push({ start, end: last, reason: "song" });
+    start = null;
+  };
+  tags.speech.forEach((sp, i) => {
+    const t = i * tags.hop;
+    const isMusic = sp < maxSpeech && (tags.music[i] ?? 0) >= minMusic;
+    if (!isMusic) {
+      if (start !== null && t - last > maxGap) close();
+      return;
+    }
+    if (start === null) start = t;
+    last = t + tags.window;
+  });
+  close();
+  return out;
+}
+
+/** 识别出来的"台词"其实是歌词、配乐、音效：这句时间里说话概率太低。 */
+export const MIN_SPEECH_PROB = 0.12;
+
+/** 电视台的赞助商播报（"この番組は、ご覧のスポンサーの提供で…"、"本节目由…赞助播出"）。 */
+const SPONSOR = /(スポンサー|ご覧の).{0,8}(提供|お送り)|本节目由|本節目由|赞助播出|贊助播出/;
+
+export type LineDrop = "non_speech" | "sponsor";
+
+export const LINE_DROP_LABEL: Record<LineDrop, string> = {
+  non_speech: "不是对白（歌词、配乐、音效被识别成了文字）",
+  sponsor: "赞助商播报",
+};
+
+export function lineDrop(line: { text: string; speech_prob?: number | null }): LineDrop | null {
+  if (line.speech_prob != null && line.speech_prob < MIN_SPEECH_PROB) return "non_speech";
+  if (SPONSOR.test(line.text.replace(/\s+/g, ""))) return "sponsor";
+  return null;
 }
 
 // ---------------------------------------------------------------------------

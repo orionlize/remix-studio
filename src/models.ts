@@ -87,6 +87,7 @@ export const SourceEpisode = z.object({
   // 不属于正片、没参与聚类的时间段（广告、片头片尾曲等），reason 见 importer/exclude.ts
   excluded: z.array(z.object({ start: z.number(), end: z.number(), reason: z.string() })).default([]),
   excluded_lines: z.number().int().default(0), // 落在排除段里、没收进来的台词数
+  filtered_lines: z.number().int().default(0), // 不在排除段里、但判定不是对白的（歌词、配乐、赞助商播报）
 });
 export type SourceEpisode = z.infer<typeof SourceEpisode>;
 

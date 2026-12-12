@@ -26,6 +26,8 @@ import {
 import {
   dropCovered,
   findRepeats,
+  lineDrop,
+  musicRuns,
   parseClock,
   parseExcludeSpec,
   SIG_H,
@@ -303,6 +305,42 @@ function sigOf(key: string, noiseSeed: number, noise = 3): Uint8Array {
 }
 
 describe("排除段", () => {
+  test("歌曲段：连续 30 秒以上音乐为主、没人说话；短的配乐和带配乐的对白不算", () => {
+    // 每秒一个点：0–90 片头曲（中间 3 秒间奏像说话）、90–600 有配乐的对白、600–620 转场配乐、1300–1390 片尾曲
+    const n = 1400;
+    const speech = Array.from({ length: n }, (_, t) => {
+      if (t < 90) return t >= 40 && t < 43 ? 0.3 : 0.05;
+      if (t >= 600 && t < 620) return 0.04;
+      if (t >= 1300 && t < 1390) return 0.06;
+      return 0.45;
+    });
+    const music = Array.from({ length: n }, (_, t) => (t < 90 || t >= 1300 ? 0.6 : 0.4));
+    const runs = musicRuns({ hop: 1, window: 2, speech, music });
+    assert.deepEqual(
+      runs.map((r) => [r.start, r.end, r.reason]),
+      [
+        [0, 91, "song"],
+        [1300, 1391, "song"],
+      ],
+    );
+    // 没人说话但也没音乐（静音、环境声）不算
+    assert.deepEqual(
+      musicRuns({ hop: 1, window: 2, speech: Array(100).fill(0), music: Array(100).fill(0.1) }),
+      [],
+    );
+  });
+
+  test("不是对白的台词：说话概率太低、赞助商播报；没有概率时不误伤", () => {
+    assert.equal(lineDrop({ text: "優しい嘘ならいとルールを決めていた", speech_prob: 0.07 }), "non_speech");
+    assert.equal(lineDrop({ text: "逃げるぞ。", speech_prob: 0.25 }), null);
+    assert.equal(
+      lineDrop({ text: "この 番組 は、ご覧 の スポンサー の 提供 で お 送り し ます。", speech_prob: 0.4 }),
+      "sponsor",
+    );
+    assert.equal(lineDrop({ text: "本节目由以下单位赞助播出", speech_prob: null }), "sponsor");
+    assert.equal(lineDrop({ text: "你好", speech_prob: null }), null);
+  });
+
   test("--exclude 的写法", () => {
     assert.equal(parseClock("1:30"), 90);
     assert.equal(parseClock("1:02:03.5"), 3723.5);
@@ -682,9 +720,13 @@ class FakeAnalyzer implements Analyzer {
         embedding: unit(s.text.startsWith("乙") ? 1 : 0, 8, 0.02 * (i + 1)),
         rms_db: -20,
         snr_db: null,
+        speech_prob: null,
+        music_prob: null,
       })),
       embedding_dim: 8,
       asr: false,
+      segmenter: "subtitles",
+      tags: null,
     };
   }
 

@@ -30,6 +30,9 @@ import {
   facesOnly,
   findRepeats,
   inRanges,
+  LINE_DROP_LABEL,
+  type LineDrop,
+  lineDrop,
   REASON_LABEL,
 } from "./exclude.ts";
 import type { Project } from "./project.ts";
@@ -231,6 +234,9 @@ export async function assemble(
   }
   const lineExcluded = (a: EpisodeAnalysis) => (excluded.get(a.number) ?? []).filter((r) => !facesOnly(r));
   const droppedLines = new Map<number, number>();
+  // 不在排除段里、但判定不是对白的"台词"（歌词、配乐、赞助商播报）
+  const filteredLines = new Map<number, number>();
+  const filteredBy = new Map<LineDrop, number>();
 
   // ------------------------------------------------------------ 台词
   const lines: Line[] = [];
@@ -244,8 +250,9 @@ export async function assemble(
           emotion: mapEmotion(s.emotion),
           vec: s.embedding ? toVec(s.embedding) : null,
           snr: s.snr_db,
+          speech_prob: s.speech_prob,
         }))
-      : a.transcript.cues.map((c) => ({ ...c, emotion: null, vec: null, snr: null }));
+      : a.transcript.cues.map((c) => ({ ...c, emotion: null, vec: null, snr: null, speech_prob: null }));
     const skip = lineExcluded(a);
     raw.forEach((r, i) => {
       // 编号先按原始顺序给，排除段改了也不影响其他台词的 ID
@@ -254,6 +261,13 @@ export async function assemble(
         return;
       }
       if (!r.text.trim()) return;
+      // 字幕给的台词不过滤（字幕作者已经挑过），只过滤语音识别出来的
+      const drop = asr ? lineDrop(r) : null;
+      if (drop) {
+        filteredLines.set(a.number, (filteredLines.get(a.number) ?? 0) + 1);
+        filteredBy.set(drop, (filteredBy.get(drop) ?? 0) + 1);
+        return;
+      }
       lines.push({
         ...r,
         ep: a,
@@ -585,6 +599,7 @@ export async function assemble(
         reason: r.reason,
       })),
       excluded_lines: droppedLines.get(a.number) ?? 0,
+      filtered_lines: filteredLines.get(a.number) ?? 0,
     })),
     utterances,
     face_clusters: faceClusters,
@@ -616,6 +631,10 @@ export async function assemble(
       (unknown ? `（${unknown} 句太短或声纹不明，记为 ${UNKNOWN_SPEAKER}）` : "") +
       (dropped ? `；排除段里的台词 ${dropped} 句没收` : ""),
   );
+  if (filteredBy.size)
+    opts.log(
+      `  判定不是对白、没收：` + [...filteredBy].map(([k, n]) => `${LINE_DROP_LABEL[k]} ${n} 句`).join("，"),
+    );
   if (source.merge_suggestions.length)
     opts.log(`  有 ${source.merge_suggestions.length} 对聚类可能是同一个人，见报告的"可能是同一个人"`);
   return source;

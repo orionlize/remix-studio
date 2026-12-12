@@ -17,13 +17,29 @@ export const AudioSegment = z.object({
   embedding: z.array(z.number()).nullable(),
   rms_db: z.number().nullable().default(null),
   snr_db: z.number().nullable().default(null),
+  // 这句时间里"说话""音乐"的平均概率（声音事件标签）：歌词、纯配乐被误识别成台词时说话概率很低
+  speech_prob: z.number().nullable().default(null),
+  music_prob: z.number().nullable().default(null),
 });
 export type AudioSegment = z.infer<typeof AudioSegment>;
+
+/** 整集的声音事件时间线：第 i 个点是 [i·hop, i·hop + window) 秒里各类声音的概率。 */
+export const AudioTags = z.object({
+  hop: z.number(),
+  window: z.number(),
+  speech: z.array(z.number()),
+  singing: z.array(z.number()),
+  music: z.array(z.number()),
+});
+export type AudioTags = z.infer<typeof AudioTags>;
 
 export const AudioResult = z.object({
   segments: z.array(AudioSegment),
   embedding_dim: z.number().int(),
   asr: z.boolean(),
+  // 怎么切的句：subtitles 字幕 / diarization 说话人分割 / vad 按停顿（没有分割模型时）
+  segmenter: z.enum(["subtitles", "diarization", "vad"]).nullable().default(null),
+  tags: AudioTags.nullable().default(null),
 });
 export type AudioResult = z.infer<typeof AudioResult>;
 

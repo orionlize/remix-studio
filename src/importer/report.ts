@@ -39,17 +39,19 @@ const REASON_SHORT: Record<string, string> = {
   static_shot: "静止长镜头·仅人脸",
   opening_ending: "片头片尾曲",
   recap: "前情提要",
+  song: "歌曲 / 配乐",
 };
 
 function excludedCell(ep: SourceEpisode): string {
-  if (!ep.excluded.length) return "-";
+  const notes = [
+    ep.excluded_lines ? `台词 ${ep.excluded_lines} 句没收` : "",
+    ep.filtered_lines ? `另有 ${ep.filtered_lines} 句判定不是对白（歌词、配乐、赞助播报）` : "",
+  ].filter(Boolean);
+  if (!ep.excluded.length && !notes.length) return "-";
   const ranges = ep.excluded.map(
     (r) => `${clock(r.start)}–${clock(r.end)} ${e(REASON_SHORT[r.reason] ?? r.reason)}`,
   );
-  return (
-    ranges.join("<br>") +
-    (ep.excluded_lines ? `<br><span class="sub">台词 ${ep.excluded_lines} 句没收</span>` : "")
-  );
+  return [...ranges, ...notes.map((n) => `<span class="sub">${n}</span>`)].join("<br>");
 }
 
 export function buildImportReport(root: string, compact: boolean, stage: ImportStage): string {

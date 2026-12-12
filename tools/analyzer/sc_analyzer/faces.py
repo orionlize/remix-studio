@@ -146,7 +146,7 @@ def resolve_device(device: str) -> str:
 
 
 class AnimationFaces:
-    """deepghs/anime_face_detection（YOLOv8）+ deepghs/ccip_onnx（CCIP 角色特征，同一角色余弦约 0.65 以上）。"""
+    """deepghs/anime_face_detection（YOLOv8）+ deepghs/ccip_onnx（CCIP 角色特征，官方判同一角色的阈值是余弦 0.643，聚类默认用 0.72）。"""
 
     model = "anime-face-yolo-v1.4s+ccip-caformer-24"
     DETECT_SIZE = 640

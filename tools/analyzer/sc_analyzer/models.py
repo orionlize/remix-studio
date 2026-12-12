@@ -55,6 +55,22 @@ MODELS: dict[str, ModelSpec] = {
             "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
         ),
         ModelSpec(
+            "segmentation",
+            "说话人分割（pyannote segmentation 3.0，MIT）：找出换人说话的位置",
+            f"{SHERPA}/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2",
+            "sherpa-onnx-pyannote-segmentation-3-0",
+            {"model": "model.onnx"},
+            archive=True,
+        ),
+        ModelSpec(
+            "tagger",
+            "声音事件标签（CED mini，AudioSet 527 类）：区分说话、唱歌、纯音乐",
+            f"{SHERPA}/audio-tagging-models/sherpa-onnx-ced-mini-audio-tagging-2024-04-19.tar.bz2",
+            "sherpa-onnx-ced-mini-audio-tagging-2024-04-19",
+            {"model": "model.int8.onnx", "labels": "class_labels_indices.csv"},
+            archive=True,
+        ),
+        ModelSpec(
             "separator",
             "人声分离（UVR MDX-Net Voc_FT）",
             f"{SHERPA}/source-separation-models/UVR-MDX-NET-Voc_FT.onnx",
@@ -90,7 +106,7 @@ MODELS: dict[str, ModelSpec] = {
 }
 
 GROUPS: dict[str, tuple[str, ...]] = {
-    "audio": ("vad", "asr", "speaker", "separator"),
+    "audio": ("vad", "asr", "speaker", "segmentation", "tagger", "separator"),
     "live_action": ("face_detect", "face_embed"),
     "animation": ("anime_detect", "anime_embed"),
 }

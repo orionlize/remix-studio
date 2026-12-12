@@ -17,8 +17,10 @@ import { clock } from "../pipeline/extract.ts";
 import {
   dropCovered,
   type ExcludedRange,
+  facesOnly,
   inRanges,
   mergeRanges,
+  musicRuns,
   type Range,
   REASON_LABEL,
   SIG_H,
@@ -36,6 +38,8 @@ import type { Analyzer, AudioResult, FaceAnalyzer, FaceDetection } from "./types
 const PIPELINE_VERSION = 2;
 /** 只让人脸缓存失效（换模型、改过滤）时加一，不用重跑语音识别。 */
 const FACES_VERSION = 2;
+/** 只让声音解析缓存失效（改切句、加标签）时加一，不用重跑人脸。 */
+const AUDIO_VERSION = 2;
 
 export type SeparateMode = "full" | "samples" | "off";
 
@@ -94,7 +98,7 @@ export interface EpisodeAnalysis {
   faces: FaceDetection[] | null;
   facesDropped: number; // 分数、清晰度、大小不够被丢掉的检测
   signatures: SigFrame[];
-  /** 本集自己能判断的排除段（手动、首尾静止段、静止长镜头）；多集重复的片头片尾在汇总时再加。 */
+  /** 本集自己能判断的排除段（手动、首尾静止段、静止长镜头、歌曲）；多集重复的片头片尾在汇总时再加。 */
   excluded: ExcludedRange[];
 }
 
@@ -332,8 +336,8 @@ export async function analyzeEpisode(
     still: still[i]!,
   }));
 
-  // 本集的排除段：手动 + 首尾静止段 + 静止长镜头（只排除人脸）
-  const excluded = dropCovered([
+  // 本集的排除段：手动 + 首尾静止段 + 静止长镜头（只排除人脸）；歌曲段等声音解析完再加
+  let excluded = dropCovered([
     ...manualRanges(ep.exclude, info.duration),
     ...(opts.autoExclude ? [...staticEdges(shots, still), ...staticLongShots(shots, still)] : []),
   ]).sort((a, b) => a.start - b.start);
@@ -419,7 +423,14 @@ export async function analyzeEpisode(
     const a = await step(
       dir,
       "audio",
-      { mixKey, t: transcript.key, sep: opts.separate === "full", lang: opts.language, version },
+      {
+        mixKey,
+        t: transcript.key,
+        sep: opts.separate === "full",
+        lang: opts.language,
+        version,
+        av: AUDIO_VERSION,
+      },
       () =>
         analyzer.audio({
           mix: mix!,
@@ -431,7 +442,17 @@ export async function analyzeEpisode(
     );
     audio = a.data;
     const voiced = audio.segments.filter((s) => s.embedding).length;
-    say(`台词 ${audio.segments.length} 句（${voiced} 句有声纹）`, a.cached);
+    const how = { subtitles: "按字幕", diarization: "按说话人分割", vad: "按停顿" }[audio.segmenter ?? "vad"];
+    say(`台词 ${audio.segments.length} 句（${how}切句，${voiced} 句有声纹）`, a.cached);
+
+    // 歌曲、纯配乐段（只导入一集也能认出片头片尾曲）：人脸检测之前加进排除段，这些帧不用送去检测
+    if (opts.autoExclude && audio.tags) {
+      const songs = musicRuns(audio.tags).filter(
+        (r) => !excluded.some((o) => !facesOnly(o) && o.start <= r.start && o.end >= r.end),
+      );
+      for (const r of songs) say(`排除 ${clock(r.start)}–${clock(r.end)}：${REASON_LABEL[r.reason]}`, false);
+      excluded = dropCovered([...excluded, ...songs]).sort((p, q) => p.start - q.start);
+    }
   }
 
   // 9. 人脸检测与特征：排除段里的帧不送去检测；按帧缓存，改了排除段只补算新加进来的帧

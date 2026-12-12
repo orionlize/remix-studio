@@ -50,7 +50,7 @@ outputs/demo/
 ## 导入自己的原作
 
 ```bash
-pnpm sc analyzer setup                                     # 只需一次：Python 虚拟环境 + 约 400MB 模型
+pnpm sc analyzer setup                                     # 只需一次：Python 虚拟环境 + 约 600MB 模型
 pnpm sc import projects/某剧 ~/Videos/某剧/ --kind animation --until analyze   # 本地解析，不花钱
 pnpm sc import projects/某剧 --until extract                # 对话模型梳理剧情、给角色起名 → review.json
 pnpm sc import projects/某剧 --approve                      # 校对确认后生成设定图和音色
@@ -168,7 +168,7 @@ src/
         ├── client.ts       # HTTP、错误映射、重试、下载
         └── provider.ts     # 各项能力的实现
 test/                       # node:test
-tools/analyzer/             # Python 解析进程：sherpa-onnx（VAD、SenseVoice、CAM++、UVR）、OpenCV（YuNet、SFace）、deepghs 动画人脸检测 + CCIP；
+tools/analyzer/             # Python 解析进程：sherpa-onnx（VAD、SenseVoice、CAM++、pyannote 说话人分割、CED 声音事件标签、UVR）、OpenCV（YuNet、SFace）、deepghs 动画人脸检测 + CCIP；
                             # python -m sc_analyzer serve 把人脸检测与特征做成 HTTP 服务，放到别的机器（如有显卡的）上跑；
                             # python -m sc_analyzer bench 比较 CPU / CUDA / CoreML（Mac 的神经网络引擎）上的速度和结果
 ```
