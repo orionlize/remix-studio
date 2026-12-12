@@ -214,6 +214,9 @@ class Segment:
     lang: str | None = None
     emotion: str | None = None
     event: str | None = None
+    # 识别结果的逐字时间（相对片段开头，秒），切混合句时用
+    tokens: tuple[str, ...] = ()
+    times: tuple[float, ...] = ()
 
 
 def vad(samples: np.ndarray, threads: int) -> list[tuple[float, float]]:
@@ -280,10 +283,126 @@ def transcribe(samples: np.ndarray, spans: list[tuple[float, float]], language: 
             text = r.text.strip()
             if text:
                 segments.append(
-                    Segment(start, end, text, _tag(getattr(r, "lang", None)), _tag(getattr(r, "emotion", None)), _tag(getattr(r, "event", None)))
+                    Segment(
+                        start,
+                        end,
+                        text,
+                        _tag(getattr(r, "lang", None)),
+                        _tag(getattr(r, "emotion", None)),
+                        _tag(getattr(r, "event", None)),
+                        tuple(r.tokens),
+                        tuple(float(t) for t in r.timestamps),
+                    )
                 )
         progress("语音识别", min(b + batch, len(spans)), len(spans))
     return segments
+
+
+# ---------------------------------------------------------------------------
+# 混合句：说话人分割没切开的换人（快速对话、抢话）
+# ---------------------------------------------------------------------------
+
+MIXED_MIN = 3.0  # 秒，短于这个的句子不查
+MIXED_SIDE = 1.0  # 切开后每边至少这么长，声纹才可靠
+# 前后两段声纹相似度低于这个就切。实测（日本动画）：低于 0.3 的大多确实换了人（父亲接母亲、护士接学生），
+# 0.3–0.4 有一半是同一个人。误切代价小：两段声纹相近，汇总时会归回同一个说话人
+MIXED_MAX_SIM = 0.3
+_BREAK = set("。、！？!?,.，…")
+
+
+def _join(tokens: tuple[str, ...]) -> str:
+    return "".join(tokens).replace("\u2581", " ").strip()
+
+
+def split_mixed(samples: np.ndarray, segments: list[Segment], threads: int) -> list[Segment]:
+    """在标点或停顿处试切，前后两段声纹最不像的切点如果低于 MIXED_MAX_SIM，就切成两句（文字按逐字时间分）。"""
+    extractor = sherpa_onnx.SpeakerEmbeddingExtractor(
+        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=models.path("speaker"), num_threads=threads)
+    )
+
+    def embed(a: float, b: float) -> np.ndarray:
+        stream = extractor.create_stream()
+        stream.accept_waveform(sample_rate=SR, waveform=samples[int(a * SR) : int(b * SR)])
+        stream.input_finished()
+        v = np.asarray(extractor.compute(stream), dtype=np.float32)
+        return v / max(float(np.linalg.norm(v)), 1e-9)
+
+    out: list[Segment] = []
+    split = 0
+    for n, seg in enumerate(segments):
+        queue = [seg]
+        while queue:
+            cur = queue.pop(0)
+            toks, ts = cur.tokens, cur.times
+            if cur.end - cur.start < MIXED_MIN or len(toks) < 2 or len(ts) != len(toks):
+                out.append(cur)
+                continue
+            best: tuple[float, int] | None = None
+            for i in range(1, len(toks)):
+                t = cur.start + ts[i]
+                if not (toks[i - 1] in _BREAK or ts[i] - ts[i - 1] >= 0.3):
+                    continue
+                if t - cur.start < MIXED_SIDE or cur.end - t < MIXED_SIDE:
+                    continue
+                sim = float(embed(cur.start, t) @ embed(t, cur.end))
+                if best is None or sim < best[0]:
+                    best = (sim, i)
+            if best is None or best[0] >= MIXED_MAX_SIM:
+                out.append(cur)
+                continue
+            i = best[1]
+            cut = cur.start + ts[i]
+            left = Segment(cur.start, cut, _join(toks[:i]), cur.lang, cur.emotion, cur.event, toks[:i], ts[:i])
+            right = Segment(
+                cut, cur.end, _join(toks[i:]), cur.lang, cur.emotion, cur.event, toks[i:], tuple(t - ts[i] for t in ts[i:])
+            )
+            split += 1
+            queue[:0] = [left, right]
+        progress("混合句", n + 1, len(segments))
+    if split:
+        log(f"切开 {split} 处多人混在一句里的台词")
+    return out
+
+
+# 长句的滑窗声纹：汇总时和各说话人的声纹中心比，能找出"前半句是燃堂、后半句是齐木"这种
+# 两段整体比较看不出来的换人（同是男声时前后两半的相似度差不多）
+WINDOW_MIN = 3.0  # 秒，短于这个的句子不出滑窗
+WINDOW = 1.2
+WINDOW_HOP = 0.4
+
+
+def windows(samples: np.ndarray, segments: list[Segment], threads: int) -> list[dict | None]:
+    extractor = sherpa_onnx.SpeakerEmbeddingExtractor(
+        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=models.path("speaker"), num_threads=threads)
+    )
+    out: list[dict | None] = []
+    for n, seg in enumerate(segments):
+        if seg.end - seg.start < WINDOW_MIN or not seg.tokens or len(seg.times) != len(seg.tokens):
+            out.append(None)
+            continue
+        starts: list[float] = []
+        vecs: list[list[float]] = []
+        t = seg.start
+        while t + WINDOW <= seg.end + 1e-6:
+            stream = extractor.create_stream()
+            stream.accept_waveform(sample_rate=SR, waveform=samples[int(t * SR) : int((t + WINDOW) * SR)])
+            stream.input_finished()
+            v = np.asarray(extractor.compute(stream), dtype=np.float32)
+            v /= max(float(np.linalg.norm(v)), 1e-9)
+            starts.append(round(t, 3))
+            vecs.append([round(float(x), 4) for x in v])
+            t += WINDOW_HOP
+        out.append(
+            {
+                "size": WINDOW,
+                "starts": starts,
+                "vecs": vecs,
+                "tokens": list(seg.tokens),
+                "token_times": [round(seg.start + x, 3) for x in seg.times],
+            }
+        )
+        progress("长句滑窗", n + 1, len(segments))
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -358,13 +477,15 @@ def analyze(request: dict) -> dict:
             segmenter = "vad"
         log(f"切出 {len(spans)} 段语音")
         segments = transcribe(voice, spans, request.get("language") or "auto", threads)
+        segments = split_mixed(voice, segments, threads)
     else:
         segments = [Segment(float(s["start"]), float(s["end"]), s.get("text", "")) for s in given]
     spans = [(s.start, s.end) for s in segments]
     vectors, dim = embeddings(voice, spans, threads)
+    wins = windows(voice, segments, threads) if given is None else [None] * len(segments)
     has_vocals = bool(request.get("vocals"))
     result = []
-    for seg, vec in zip(segments, vectors, strict=True):
+    for seg, vec, win in zip(segments, vectors, wins, strict=True):
         q = quality(voice, mix if has_vocals else None, seg.start, seg.end)
         speech_p, music_p = span_probs(timeline, seg.start, seg.end)
         result.append(
@@ -378,6 +499,7 @@ def analyze(request: dict) -> dict:
                 "embedding": vec,
                 "speech_prob": speech_p,
                 "music_prob": music_p,
+                "windows": win,
                 **q,
             }
         )

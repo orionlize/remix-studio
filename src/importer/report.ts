@@ -174,21 +174,35 @@ export function buildImportReport(root: string, compact: boolean, stage: ImportS
       (compact ? "精简版不含音频。" : "") +
       "</div>",
   );
+  const mixed = source.speaker_clusters.filter((c) => c.uncertain).map((c) => c.id);
+  if (mixed.length)
+    add(
+      `<div class="sub">⚠ ${e(mixed.join("、"))} 标了“待确认”：配不上任何一张脸，声音也不像同一个人，` +
+        "多半是几个人的喊叫、尖叫被归到了一起。不要把它整个绑给一个角色，校对时逐句改。</div>",
+    );
   add('<div class="grid">');
   for (const c of source.speaker_clusters) {
     const own = utterances.filter((u) => u.speaker_cluster === c.id);
     const co = new Map<string, number>();
     for (const u of own) if (u.face_cluster) co.set(u.face_cluster, (co.get(u.face_cluster) ?? 0) + 1);
     const topFace = [...co.entries()].sort((a, b) => b[1] - a[1])[0];
-    const face = topFace ? faceById.get(topFace[0]) : undefined;
-    add(`<div class="card"><div><b>${e(c.id)}</b> ${tagFor(c.id)}</div>`);
+    const face = faceById.get(c.face_cluster ?? topFace?.[0] ?? "");
+    add(
+      `<div class="card"><div><b>${e(c.id)}</b> ${tagFor(c.id)}` +
+        (c.uncertain ? ' <span class="tag bad">待确认（多人混合）</span>' : "") +
+        "</div>",
+    );
     add(
       `<div class="kv"><span>台词</span> ${c.lines} 句 / ${Math.round(c.seconds)} 秒 · ` +
         `<span>集</span> ${c.episodes.join("、")}</div>`,
     );
     if (face?.crops[0]) {
       add(
-        `<div class="kv"><span>说话时常同框</span> ${e(face.id)}（${Math.round((100 * topFace![1]) / own.length)}%）` +
+        `<div class="kv"><span>${c.face_cluster ? "最可能是" : "说话时常同框"}</span> ${e(face.id)}（` +
+          (c.face_cluster
+            ? `同框 ${Math.round(100 * (c.face_share ?? 0))}%，平时的 ${c.face_lift} 倍`
+            : `${Math.round((100 * (co.get(face.id) ?? 0)) / Math.max(1, own.length))}%`) +
+          `）` +
           ` <img class="panel-thumb" src="${media.img(face.crops[0], 64)}" alt=""></div>`,
       );
     }

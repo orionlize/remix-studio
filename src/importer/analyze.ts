@@ -39,7 +39,7 @@ const PIPELINE_VERSION = 2;
 /** 只让人脸缓存失效（换模型、改过滤）时加一，不用重跑语音识别。 */
 const FACES_VERSION = 2;
 /** 只让声音解析缓存失效（改切句、加标签）时加一，不用重跑人脸。 */
-const AUDIO_VERSION = 2;
+const AUDIO_VERSION = 4;
 
 export type SeparateMode = "full" | "samples" | "off";
 

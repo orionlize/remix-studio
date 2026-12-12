@@ -65,6 +65,12 @@ export const SpeakerCluster = z.object({
   episodes: z.array(z.number().int()).default([]),
   samples: z.array(VoiceSample).default([]), // 3–10 秒的最佳片段，按质量排序
   clone_reference: z.string().nullable().default(null), // 拼好的 10 秒以上参考音频，供本地克隆
+  // 这个人说话时最可能是哪张脸（按提升度配，见 importer/assemble.ts 的 linkFaces），以及同框占比和提升度
+  face_cluster: z.string().nullable().default(null),
+  face_share: z.number().nullable().default(null),
+  face_lift: z.number().nullable().default(null),
+  // 待确认：配脸证据不够、声音像几个人混在一起（多是喊叫、尖叫），不当成一个角色，校对时按台词分给各人
+  uncertain: z.boolean().default(false),
 });
 export type SpeakerCluster = z.infer<typeof SpeakerCluster>;
 

@@ -20,6 +20,17 @@ export const AudioSegment = z.object({
   // 这句时间里"说话""音乐"的平均概率（声音事件标签）：歌词、纯配乐被误识别成台词时说话概率很低
   speech_prob: z.number().nullable().default(null),
   music_prob: z.number().nullable().default(null),
+  // 长句（≥ 3 秒，语音识别出来的）的滑窗声纹和逐字时间：汇总时用来找句子中间换了人的地方
+  windows: z
+    .object({
+      size: z.number(),
+      starts: z.array(z.number()),
+      vecs: z.array(z.array(z.number())),
+      tokens: z.array(z.string()),
+      token_times: z.array(z.number()),
+    })
+    .nullable()
+    .default(null),
 });
 export type AudioSegment = z.infer<typeof AudioSegment>;
 

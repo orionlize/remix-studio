@@ -254,15 +254,38 @@ export const MIN_SPEECH_PROB = 0.12;
 /** 电视台的赞助商播报（"この番組は、ご覧のスポンサーの提供で…"、"本节目由…赞助播出"）。 */
 const SPONSOR = /(スポンサー|ご覧の).{0,8}(提供|お送り)|本节目由|本節目由|赞助播出|贊助播出/;
 
-export type LineDrop = "non_speech" | "sponsor";
+export type LineDrop = "non_speech" | "off_language" | "sponsor";
 
 export const LINE_DROP_LABEL: Record<LineDrop, string> = {
-  non_speech: "不是对白（歌词、配乐、音效被识别成了文字）",
+  non_speech: "不是对白（歌词、配乐、音效、只认出标点的喊叫）",
+  off_language: "和全集语种不一致的短句（多半是音乐、音效被识别成了外语）",
   sponsor: "赞助商播报",
 };
 
-export function lineDrop(line: { text: string; speech_prob?: number | null }): LineDrop | null {
+/** 一集的主语种：有语种标签的句子里占八成以上的那个；没有就是 null（双语、多语种作品不按语种过滤）。 */
+export function mainLanguage(langs: readonly (string | null | undefined)[]): string | null {
+  const counts = new Map<string, number>();
+  let total = 0;
+  for (const l of langs) {
+    if (!l || l === "nospeech") continue;
+    counts.set(l, (counts.get(l) ?? 0) + 1);
+    total++;
+  }
+  const top = [...counts].sort((a, b) => b[1] - a[1])[0];
+  return top && top[1] >= total * 0.8 ? top[0] : null;
+}
+
+export function lineDrop(
+  line: { text: string; speech_prob?: number | null; lang?: string | null; start?: number; end?: number },
+  mainLang: string | null = null,
+): LineDrop | null {
   if (line.speech_prob != null && line.speech_prob < MIN_SPEECH_PROB) return "non_speech";
+  if (line.lang === "nospeech") return "non_speech";
+  // 只认出了标点（喊叫、喘气、音效）
+  if (!/[\p{L}\p{N}]/u.test(line.text)) return "non_speech";
+  // 日语动画里冒出来的 "The."、"再一更神奥"：3 秒以下、语种和全集不一致
+  const short = line.start != null && line.end != null && line.end - line.start < 3;
+  if (mainLang && line.lang && line.lang !== mainLang && short) return "off_language";
   if (SPONSOR.test(line.text.replace(/\s+/g, ""))) return "sponsor";
   return null;
 }

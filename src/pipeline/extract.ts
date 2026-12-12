@@ -130,9 +130,14 @@ export function clusterStats(source: SourceWork): string {
     for (const u of own) if (u.face_cluster) faces.set(u.face_cluster, (faces.get(u.face_cluster) ?? 0) + 1);
     const top = [...faces.entries()].sort((a, b) => b[1] - a[1]).slice(0, 2);
     const co = top.map(([f, n]) => `${f} ${Math.round((100 * n) / Math.max(1, own.length))}%`).join("、");
+    // 导入时按提升度配好的脸优先（主角几乎每个镜头都在，单看同框次数会配错）
+    const linked = c.face_cluster
+      ? `；最可能是 ${c.face_cluster}（说话时同框 ${Math.round(100 * (c.face_share ?? 0))}%，是平时的 ${c.face_lift} 倍）`
+      : "";
     out.push(
       `- ${c.id}：${c.lines} 句 / ${Math.round(c.seconds)} 秒，第 ${c.episodes.join("、")} 集` +
-        (co ? `；说话时同框：${co}` : ""),
+        (linked || (co ? `；说话时同框：${co}` : "")) +
+        (c.uncertain ? "；【待确认：多人混合（多是喊叫），不要整个绑给一个角色】" : ""),
     );
   }
   for (const f of source.face_clusters) {

@@ -8,12 +8,21 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { detectCuts, shotsFromCuts } from "../src/importer/analyze.ts";
 import {
+  absorbSmall,
   cleanAsrText,
+  dissolveJunk,
   durationScore,
   expandBox,
+  linkFaces,
+  mergeByFaces,
   pickSamples,
+  pullByFaces,
+  reassign,
   sampleScore,
+  settleWeak,
+  splitByFaces,
   suggestMerges,
+  windowSpans,
 } from "../src/importer/assemble.ts";
 import {
   averageLinkage,
@@ -27,6 +36,7 @@ import {
   dropCovered,
   findRepeats,
   lineDrop,
+  mainLanguage,
   musicRuns,
   parseClock,
   parseExcludeSpec,
@@ -339,6 +349,13 @@ describe("排除段", () => {
     );
     assert.equal(lineDrop({ text: "本节目由以下单位赞助播出", speech_prob: null }), "sponsor");
     assert.equal(lineDrop({ text: "你好", speech_prob: null }), null);
+    // 只认出标点；日语为主的一集里冒出来的英文、中文短句
+    assert.equal(lineDrop({ text: "。", speech_prob: 0.5 }), "non_speech");
+    assert.equal(mainLanguage(["ja", "ja", "ja", "ja", "ja", "ja", "ja", "ja", "en", "zh", null]), "ja");
+    assert.equal(mainLanguage(["ja", "zh", "ja", "zh"]), null);
+    assert.equal(lineDrop({ text: "The.", lang: "en", start: 0, end: 0.8 }, "ja"), "off_language");
+    assert.equal(lineDrop({ text: "The meeting starts now", lang: "en", start: 0, end: 4 }, "ja"), null);
+    assert.equal(lineDrop({ text: "The.", lang: "en", start: 0, end: 0.8 }, null), null);
   });
 
   test("--exclude 的写法", () => {
@@ -465,6 +482,222 @@ describe("排除段", () => {
       const total = ranges.reduce((s, r) => s + r.end - r.start, 0);
       assert.ok(total < (n === 3 ? 190 : 160), `第 ${n} 集排除了 ${total} 秒`);
     }
+  });
+
+  test("说话人配人脸看提升度：主角到处都在时，不把配角的台词配给主角", () => {
+    const line = (cluster: string, ...faces: string[]) => ({
+      cluster,
+      present: new Map(faces.map((f) => [f, 0.1] as const)),
+    });
+    const lines = [
+      // 主角 A 的独白：一半画面是 A，一半是别人
+      ...Array.from({ length: 20 }, (_, i) => line("SPK_0", ...(i % 2 ? ["FACE_A"] : ["FACE_B"]))),
+      // 配角 C 说话：主角 A 也在画面里（6 句），C 只露脸 4 句——按次数会配给 A
+      ...Array.from({ length: 8 }, (_, i) =>
+        line("SPK_1", ...(i < 6 ? ["FACE_A"] : []), ...(i % 2 ? ["FACE_C"] : [])),
+      ),
+      // 其他场景 A 也常在
+      ...Array.from({ length: 20 }, () => line("SPK_2", "FACE_A", "FACE_D")),
+      // 只出声、几乎不露脸
+      line("SPK_3"),
+      line("SPK_3", "FACE_A"),
+      line("SPK_3"),
+    ];
+    const links = linkFaces(lines);
+    assert.equal(links.get("SPK_1")?.face, "FACE_C");
+    assert.ok((links.get("SPK_1")?.lift ?? 0) > 2);
+    assert.equal(links.get("SPK_2")?.face, "FACE_D");
+    // 独白：提升度都不高，退回占比最高的（A、B 各半，取先到的任一个都行，但不能没有）
+    assert.ok(["FACE_A", "FACE_B"].includes(links.get("SPK_0")?.face ?? ""));
+    assert.equal(links.has("SPK_3"), false);
+
+    // 燃堂（FACE_N）对着只在一场戏里出现的高桥（FACE_T）说话：高桥的提升度虚高，
+    // 两张脸提升度都够强时选同框最多的
+    const scene = [
+      ...Array.from({ length: 10 }, (_, i) => line("SPK_N", "FACE_N", ...(i < 6 ? ["FACE_T"] : []))),
+      ...Array.from({ length: 30 }, (_, i) => line("SPK_X", "FACE_X", ...(i < 4 ? ["FACE_N"] : []))),
+    ];
+    const n = linkFaces(scene).get("SPK_N")!;
+    assert.equal(n.face, "FACE_N");
+    assert.ok(n.lift >= 2);
+  });
+
+  test("声纹碎片按中心收回；音色相近的两人按画面拆开；同一张脸的两簇合并", () => {
+    // 8 维单位向量：甲在第 0 维附近，乙、丙（音色相近）在第 1 维附近但略有差别
+    const vec = (main: number, side: number, j: number) => {
+      const v = new Float32Array(8);
+      v[main] = 1;
+      v[side] = 0.45;
+      v[(j % 4) + 4] = 0.25;
+      const n = Math.hypot(...v);
+      return v.map((x) => x / n);
+    };
+    const mk = (who: string, v: Float32Array, ...faces: string[]) => ({
+      who,
+      vec: v,
+      cluster: "SPK_?",
+      present: new Map(faces.map((f) => [f, 0.1] as const)),
+    });
+    const jia = Array.from({ length: 12 }, (_, j) => mk("甲", vec(0, 2, j), "FACE_A"));
+    const yi = Array.from({ length: 10 }, (_, j) => mk("乙", vec(1, 2, j), "FACE_B"));
+    const bing = Array.from({ length: 10 }, (_, j) => mk("丙", vec(1, 3, j), "FACE_C"));
+    const all = [...jia, ...yi, ...bing];
+
+    // 碎片：甲的 3 句被单独分出来，按中心收回甲
+    const regrouped = reassign([jia.slice(3), [...yi, ...bing]], all, 0.35);
+    assert.equal(regrouped.length, 2);
+    assert.equal(regrouped.find((g) => g.includes(jia[0]!))?.length, 12);
+
+    // 乙丙并在一簇：两半配到不同的脸，拆开
+    const split = splitByFaces(regrouped, all);
+    assert.equal(split.length, 3);
+    for (const who of ["乙", "丙"]) {
+      const g = split.find((x) => x.some((l) => l.who === who))!;
+      assert.ok(
+        g.every((l) => l.who === who),
+        `${who} 没拆干净`,
+      );
+    }
+
+    // 甲被拆成两簇、都配到 FACE_A、声纹接近：合并
+    const merged = mergeByFaces([jia.slice(0, 6), jia.slice(6), yi, bing], all);
+    assert.equal(merged.length, 3);
+  });
+
+  test("声纹：小簇按中心并进大簇、杂物簇解散、配不上脸的台词按画面拉回", () => {
+    const vec = (main: number, j: number, side = -1, w = 0) => {
+      const v = new Float32Array(10);
+      v[main] = 1;
+      if (side >= 0) v[side] = w;
+      v[(j % 3) + 7] = 0.3;
+      const n = Math.hypot(...v);
+      return v.map((x) => x / n);
+    };
+    const mk = (who: string, v: Float32Array, dur: number, ...faces: string[]) => ({
+      who,
+      vec: v,
+      start: 0,
+      end: dur,
+      cluster: "SPK_?",
+      present: new Map(faces.map((f) => [f, 0.1] as const)),
+    });
+    // 甲 12 句（FACE_A）；甲的旁白碎片 4 句（声纹同甲、配别人的画面）；乙 10 句（FACE_B）
+    const jia = Array.from({ length: 12 }, (_, j) => mk("甲", vec(0, j), 3, "FACE_A"));
+    const frag = Array.from({ length: 4 }, (_, j) => mk("甲", vec(0, j + 1, 1, 0.2), 3, "FACE_B"));
+    const yi = Array.from({ length: 10 }, (_, j) => mk("乙", vec(1, j), 3, "FACE_B"));
+    // 配角丙 3 句：声纹和谁都不像
+    const bing = Array.from({ length: 3 }, (_, j) => mk("丙", vec(2, j), 3));
+    const absorbed = absorbSmall([jia, yi, frag, bing]);
+    assert.equal(absorbed.length, 3);
+    assert.equal(absorbed.find((g) => g.includes(jia[0]!))?.length, 16);
+
+    // 杂物簇：8 句以上、都很短、配不上脸 → 解散，声纹像乙的分给乙，其余记为未知
+    const junk = [
+      ...Array.from({ length: 4 }, (_, j) => mk("乙", vec(1, j), 1)),
+      ...Array.from({ length: 5 }, (_, j) => mk("?", vec(3 + (j % 3), j), 0.8)),
+    ];
+    const all1 = [...jia, ...yi, ...junk];
+    const dissolved = dissolveJunk([jia, yi, junk], all1);
+    assert.equal(dissolved.length, 2);
+    assert.equal(dissolved.find((g) => g.includes(yi[0]!))?.length, 14);
+
+    // 配不上脸的"大喊"簇：说话时画面里是乙（FACE_B）、声纹也接近乙的台词拉回乙；画面里没有证据的留下
+    const shout = [
+      ...Array.from({ length: 4 }, (_, j) => mk("乙", vec(1, j, 4, 0.8), 3, "FACE_B")),
+      ...Array.from({ length: 6 }, (_, j) => mk("?", vec(4, j), 3, "FACE_A")),
+    ];
+    const all2 = [...jia, ...yi, ...shout];
+    const pulled = pullByFaces([jia, yi, shout], all2);
+    assert.equal(pulled.find((g) => g.includes(yi[0]!))?.length, 14);
+    assert.equal(pulled.find((g) => g.includes(shout[9]!))?.length, 6);
+
+    // 配脸证据不够的弱簇（几个人的喊叫凑成的）：不留成一个"人"
+    //   声纹和乙 ≥ 0.7 的归乙；画面里是乙、乙也是声纹最像的归乙；其余记为未知
+    const weak = [
+      mk("乙", vec(1, 0, 5, 0.5), 3),
+      mk("乙", vec(5, 1, 1, 0.9), 3, "FACE_B"),
+      ...Array.from({ length: 2 }, (_, j) => mk("?", vec(5, j, 0, 0.9), 3)),
+      ...Array.from({ length: 2 }, (_, j) => mk("?", vec(5, j + 1, 1, 0.9), 3)),
+    ];
+    const all3 = [...jia, ...yi, ...weak];
+    const settled = settleWeak([jia, yi, weak], all3);
+    assert.equal(settled.length, 2);
+    assert.equal(settled.find((g) => g.includes(yi[0]!))?.length, 12);
+    assert.ok(settled.find((g) => g.includes(weak[1]!)));
+    assert.equal(settled.find((g) => g.includes(jia[0]!))?.length, 12); // 主角配脸弱也不动
+    // 整簇声纹中心明显像乙（同一个人的碎片，比如没露脸的几句）：整簇并过去
+    const frag2 = Array.from({ length: 4 }, (_, j) => mk("乙", vec(1, j, 6, 0.6), 3));
+    const merged = settleWeak([jia, yi, frag2], [...jia, ...yi, ...frag2]);
+    assert.equal(merged.length, 2);
+    assert.equal(merged.find((g) => g.includes(yi[0]!))?.length, 14);
+  });
+
+  test("长句滑窗：中间换了人就切开，切在标点；分不清的两个人不切", () => {
+    const unit = (...xs: number[]) => normalize(toVec(xs));
+    const A = unit(1, 0, 0);
+    const B = unit(0, 1, 0);
+    // 8 秒的句子：前 4 秒像 A，后 4 秒像 B；"……だ。" 在 4.1 秒
+    const starts = Array.from({ length: 18 }, (_, i) => 10 + i * 0.4);
+    const w = (pick: (t: number) => Vec) => ({
+      size: 1.2,
+      starts,
+      vecs: starts.map((t) => pick(t + 0.6)),
+      tokens: ["お", "前", "だ", "。", "い", "や", "違", "う"],
+      tokenTimes: [10, 11, 12, 13.8, 14.1, 15, 16, 17],
+    });
+    const line = { start: 10, end: 18 };
+    const mixed = windowSpans(
+      w((t) => (t < 14 ? A : B)),
+      line,
+      [A, B],
+      0,
+    );
+    assert.deepEqual(
+      mixed?.map((p) => [p.label, p.from, p.to, p.start]),
+      [
+        [0, 0, 4, 10],
+        [1, 4, 8, 14.1],
+      ],
+    );
+    // 整句都像 B、却归在 A：不切，整句改归 B
+    assert.deepEqual(
+      windowSpans(
+        w(() => B),
+        line,
+        [A, B],
+        0,
+      )?.map((p) => p.label),
+      [1],
+    );
+    // 整句都像自己：不动
+    assert.equal(
+      windowSpans(
+        w(() => A),
+        line,
+        [A, B],
+        0,
+      ),
+      null,
+    );
+    // 两个人的声纹中心本来就很像（0.85，比如照桥和母亲）：短窗分不清，不切
+    const A2 = unit(0.85, Math.sqrt(1 - 0.85 ** 2), 0);
+    const close = windowSpans(
+      w((t) => (t < 14 ? unit(1, 0, 0.3) : unit(0.85, 0.53, -0.3))),
+      line,
+      [A, A2],
+      0,
+    );
+    assert.equal(close, null);
+    // 窗都认不出来：不动
+    assert.equal(
+      windowSpans(
+        w(() => unit(0, 0, 1)),
+        line,
+        [A, B],
+        0,
+      ),
+      null,
+    );
   });
 
   test("语音识别的日语去掉词间空格，拉丁字母之间保留", () => {
@@ -722,6 +955,7 @@ class FakeAnalyzer implements Analyzer {
         snr_db: null,
         speech_prob: null,
         music_prob: null,
+        windows: null,
       })),
       embedding_dim: 8,
       asr: false,
