@@ -169,5 +169,6 @@ src/
         └── provider.ts     # 各项能力的实现
 test/                       # node:test
 tools/analyzer/             # Python 解析进程：sherpa-onnx（VAD、SenseVoice、CAM++、UVR）、OpenCV（YuNet、SFace）、deepghs 动画人脸检测 + CCIP；
-                            # python -m sc_analyzer serve 把人脸检测与特征做成 HTTP 服务，放到别的机器（如有显卡的）上跑
+                            # python -m sc_analyzer serve 把人脸检测与特征做成 HTTP 服务，放到别的机器（如有显卡的）上跑；
+                            # python -m sc_analyzer bench 比较 CPU / CUDA / CoreML（Mac 的神经网络引擎）上的速度和结果
 ```

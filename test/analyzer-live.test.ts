@@ -2,7 +2,7 @@
  * 真实的本地解析进程（tools/analyzer）。默认跳过；装好之后这样跑：
  *   pnpm test:analyzer
  * 用 SenseVoice 模型自带的英文、中文测试音频拼一段两人对话，检查识别、声纹聚类和人声分离；
- * 再起一个真的人脸服务，检查令牌、模型加载和接口格式。
+ * 再起一个真的人脸服务，检查令牌、模型加载和接口格式；最后跑一遍设备对比（bench）。
  */
 
 import assert from "node:assert/strict";
@@ -104,5 +104,32 @@ test("真实的人脸服务：令牌、加载模型、接口格式", { skip, tim
     assert.match(result.model, /ccip/);
   } finally {
     proc.kill();
+  }
+});
+
+test("设备对比：bench 跑通，没有 CoreML 时拒绝 coreml", { skip, timeout: 300_000 }, async () => {
+  const run = (args: string[]) =>
+    new Promise<{ code: number | null; out: string }>((ok) => {
+      const proc = spawn(python!, ["-m", "sc_analyzer", ...args], {
+        cwd: ANALYZER_DIR,
+        env: { ...process.env, PYTHONUNBUFFERED: "1", SC_FACE_DEVICE: "" },
+      });
+      let out = "";
+      proc.stdout.on("data", (chunk: Buffer) => {
+        out += chunk.toString();
+      });
+      proc.stderr.on("data", (chunk: Buffer) => {
+        out += chunk.toString();
+      });
+      proc.on("exit", (code) => ok({ code, out }));
+    });
+  const bench = await run(["bench", "--devices", "cpu", "--threads", "2"]);
+  assert.equal(bench.code, 0, bench.out);
+  assert.match(bench.out, /随机图/);
+  assert.match(bench.out, /cpu\s+[\d.]+s\s+[\d.]+s/);
+  if (process.platform !== "darwin") {
+    const serve = await run(["serve", "--port", "0", "--device", "coreml"]);
+    assert.equal(serve.code, 2, serve.out);
+    assert.match(serve.out, /没有 CoreML 后端/);
   }
 });

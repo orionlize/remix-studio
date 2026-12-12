@@ -1,6 +1,7 @@
 """人脸服务：把人脸检测和特征放到另一台机器（比如有显卡的那台）上跑。
 
     python -m sc_analyzer serve --host 0.0.0.0 --port 8765    # 令牌用 --token 或环境变量 SC_FACE_SERVICE_TOKEN
+    在 Mac（macOS）上可以加 --device coreml 用神经网络引擎，先用 python -m sc_analyzer bench 比一下哪个快
 
 接口（都要带 Authorization: Bearer <令牌>；只监听本机且没设令牌时可以不带）：
     GET  /v1/health
@@ -30,7 +31,7 @@ import cv2
 import numpy as np
 
 from . import __version__, models
-from .faces import FaceEngine
+from .faces import FaceEngine, resolve_device
 from .progress import emit
 
 KINDS = ("animation", "live_action")
@@ -79,13 +80,8 @@ class FaceService:
             return self.engines[kind]
 
     def actual_device(self) -> str:
-        """动画模型实际会用的设备（真人模型总是 CPU）。"""
-        from .faces import providers
-
-        try:
-            return "cuda" if providers(self.device)[0] == "CUDAExecutionProvider" else "cpu"
-        except RuntimeError:
-            return "cpu"
+        """动画模型实际会用的设备（真人模型总是 CPU）。启动时已经检查过设备可用。"""
+        return resolve_device(self.device)
 
     def health(self) -> dict:
         return {
@@ -201,6 +197,11 @@ def serve(host: str, port: int, token: str | None, threads: int, device: str, pr
             f"监听 {host} 时必须设令牌：--token 或环境变量 SC_FACE_SERVICE_TOKEN。"
             '生成一个：python -c "import secrets; print(secrets.token_urlsafe(24))"'
         )
+        return 2
+    try:
+        resolve_device(device)
+    except RuntimeError as exc:
+        _say(str(exc))
         return 2
     service = FaceService(threads, device)
     for kind in preload:

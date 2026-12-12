@@ -6,6 +6,7 @@ requires-python = ">=3.10"
 dependencies = [
   "sherpa-onnx>=2.0",
   "onnxruntime>=1.20",
+  "onnxruntime>=1.22; sys_platform == 'darwin'",  # CoreML 的 ModelCacheDirectory 等选项，旧版会报 Unknown option
   "opencv-python-headless>=4.10,<5",  # 只在 4.x 上验证过
   "numpy>=1.26",
   "soundfile>=0.12",
