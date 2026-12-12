@@ -1,0 +1,94 @@
+/**
+ * 本地解析进程（tools/analyzer，Python）的接口。
+ *
+ * 主程序只通过这个接口调用模型推理：声音（语音检测、识别、声纹）、人脸（检测、特征）、人声分离。
+ * 结果用 zod 校验，解析进程版本对不上时直接报错，不让脏数据流进聚类。
+ */
+
+import { z } from "zod";
+
+export const AudioSegment = z.object({
+  start: z.number(),
+  end: z.number(),
+  text: z.string(),
+  lang: z.string().nullable().default(null),
+  emotion: z.string().nullable().default(null),
+  event: z.string().nullable().default(null),
+  embedding: z.array(z.number()).nullable(),
+  rms_db: z.number().nullable().default(null),
+  snr_db: z.number().nullable().default(null),
+});
+export type AudioSegment = z.infer<typeof AudioSegment>;
+
+export const AudioResult = z.object({
+  segments: z.array(AudioSegment),
+  embedding_dim: z.number().int(),
+  asr: z.boolean(),
+});
+export type AudioResult = z.infer<typeof AudioResult>;
+
+export interface AudioRequest {
+  mix: string; // 16kHz 单声道混音
+  vocals?: string | null; // 16kHz 单声道人声（整集分离时才有）
+  segments?: { start: number; end: number; text: string }[] | null; // 有字幕时直接用字幕的时间段，跳过识别
+  language?: string | null;
+  threads: number;
+}
+
+export const FaceDetection = z.object({
+  frame: z.string(),
+  box: z.tuple([z.number(), z.number(), z.number(), z.number()]), // x, y, w, h（像素）
+  size: z.tuple([z.number(), z.number()]), // 帧的宽高
+  score: z.number(),
+  sharpness: z.number().nullable().default(null), // 拉普拉斯方差，越大越清晰
+  embedding: z.array(z.number()),
+  crop: z.string(), // 人脸小图
+});
+export type FaceDetection = z.infer<typeof FaceDetection>;
+
+export const FacesResult = z.object({
+  detections: z.array(FaceDetection),
+  dropped: z.number().int().default(0), // 分数、清晰度、大小不够被丢掉的检测
+  model: z.string(),
+});
+export type FacesResult = z.infer<typeof FacesResult>;
+
+export interface FacesRequest {
+  frames: { id: string; path: string }[];
+  kind: "live_action" | "animation";
+  crops_dir: string;
+  min_size: number;
+  min_score: number;
+  min_sharpness: number;
+  threads: number;
+}
+
+export const SeparatedClip = z.object({
+  output: z.string(),
+  duration: z.number(),
+  vocals_rms_db: z.number(),
+  snr_db: z.number(),
+});
+export type SeparatedClip = z.infer<typeof SeparatedClip>;
+
+export const SeparateResult = z.object({ items: z.array(SeparatedClip) });
+
+/** 人脸检测与特征：本地解析进程，或另一台机器上的人脸服务（remote.ts）。 */
+export interface FaceAnalyzer {
+  readonly name: string;
+  /** 参与缓存键：解析进程升级后，旧的解析结果自动失效。 */
+  version(): Promise<string>;
+  faces(req: FacesRequest): Promise<FacesResult>;
+}
+
+export interface Analyzer extends FaceAnalyzer {
+  audio(req: AudioRequest): Promise<AudioResult>;
+  /** 人声分离（批量）。输入一般是 44.1kHz 立体声片段，输出同采样率单声道人声。 */
+  separate(items: { input: string; output: string }[], threads: number): Promise<SeparatedClip[]>;
+}
+
+export type ProgressFn = (stage: string, done: number, total: number) => void;
+
+export class AnalyzerError extends Error {
+  override name = "AnalyzerError";
+}

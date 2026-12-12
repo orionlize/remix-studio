@@ -1,0 +1,87 @@
+{
+  "speaker_bindings": { "SPK_0": "lin", "SPK_1": "su", "SPK_2": "mo" },
+  "face_bindings": { "FACE_0": "lin", "FACE_1": "su", "FACE_2": "mo" },
+  "unbound_notes": { "SPK_3": "全剧只出现 1 句，画面中无人脸，可能是旁白或路人，需人工确认" },
+  "world": {
+    "summary": "架空武侠。青岚剑派镇守北境山门，门中剑客以「剑契」与佩剑相连。",
+    "rules": [
+      "剑契：剑客以血与佩剑缔约，剑在契在，契在人在",
+      "剑身碎而剑魂未散，剑契不断（第 3 集提过一次）",
+      "门规：通敌者由长老会定罪，逐出山门"
+    ],
+    "factions": ["青岚剑派", "北境玄甲营"],
+    "glossary": {
+      "剑契": "剑客与佩剑之间的血契，契断则人亡",
+      "藏经阁": "门派典籍重地，林舟的值守处",
+      "私印": "长老专用的印信，只有本人能用"
+    }
+  },
+  "characters": [
+    {
+      "id": "lin",
+      "name": "林舟",
+      "aliases": ["林师弟", "小林"],
+      "persona": {
+        "personality": "倔强、寡言、认死理，护短",
+        "speech_style": "短句，少解释；情急时只喊对方名字",
+        "catchphrases": ["剑在人在"],
+        "relationships": { "su": "同门师姐，暗生情愫", "mo": "授业长老，已起疑" },
+        "status_at_end": "坠崖，生死不明；佩剑断裂"
+      },
+      "look": {
+        "id": "default",
+        "name": "青衫常服",
+        "description": "十七八岁少年，束高马尾，青色劲装，腰悬长剑，眉眼锋利"
+      },
+      "voice_description": "十七八岁少年男声，清亮偏冷，语速快，句子短"
+    },
+    {
+      "id": "su",
+      "name": "苏晚",
+      "aliases": ["师姐"],
+      "persona": {
+        "personality": "冷静聪慧，嘴硬心软",
+        "speech_style": "爱用反问，语气带刺，关心从不直说",
+        "catchphrases": ["你总是这样"],
+        "relationships": { "lin": "同门师弟，嘴上嫌弃", "mo": "视如父辈，尚未起疑" },
+        "status_at_end": "目睹林舟坠崖"
+      },
+      "look": {
+        "id": "default",
+        "name": "月白深红",
+        "description": "二十岁女子，低挽发髻，月白长裙外罩深红披风，佩短剑"
+      },
+      "voice_description": "二十岁女声，清冷克制，尾音略低"
+    },
+    {
+      "id": "mo",
+      "name": "墨先生",
+      "aliases": ["墨长老"],
+      "persona": {
+        "personality": "笑里藏刀，城府深，好面子",
+        "speech_style": "慢条斯理，常以「呵」开头，居高临下",
+        "catchphrases": ["呵"],
+        "relationships": { "lin": "嫁祸对象", "su": "利用她的信任" },
+        "status_at_end": "反咬林舟得手，真面目未被揭穿"
+      },
+      "look": {
+        "id": "default",
+        "name": "玄袍折扇",
+        "description": "五十岁上下，灰白长须，玄色道袍，手持折扇，笑容和煦"
+      },
+      "voice_description": "中年男声，低沉温和，笑意里带冷"
+    }
+  ],
+  "locations": [
+    { "id": "cliff", "name": "断崖下", "description": "崖底乱石与浓雾，一条溪水穿过" },
+    { "id": "hall", "name": "议事堂", "description": "青岚派正殿，高座在上，弟子分列两侧" },
+    { "id": "rooftop", "name": "藏经阁屋顶", "description": "青瓦飞檐，可以俯瞰整座山门" }
+  ],
+  "events": [
+    { "id": "e1", "episode": 11, "summary": "林舟截获盖有墨长老私印的密信", "characters": ["lin"] },
+    { "id": "e2", "episode": 11, "summary": "苏晚不信长老叛门，与林舟争执", "characters": ["su", "lin"] },
+    { "id": "e3", "episode": 12, "summary": "墨先生当众反咬林舟通敌", "characters": ["mo", "lin"] },
+    { "id": "e4", "episode": 12, "summary": "林舟护着苏晚，佩剑断裂，坠崖", "characters": ["lin", "su"] },
+    { "id": "e5", "episode": 12, "summary": "全剧终，密信与墨先生的真面目都没有交代", "characters": ["mo"] }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "_说明": "模拟原片代表帧怎么画。真实流程里这些图来自人脸聚类挑出的原片截图。",
+  "FACE_0": [
+    { "color": "#3b6ea5", "scene": "藏经阁", "label": "原片 E11 05:12 · FACE_0" },
+    { "color": "#3b6ea5", "scene": "断崖", "label": "原片 E12 21:30 · FACE_0" }
+  ],
+  "FACE_1": [
+    { "color": "#b8475c", "scene": "藏经阁", "label": "原片 E11 05:15 · FACE_1" },
+    { "color": "#b8475c", "scene": "断崖", "label": "原片 E12 21:33 · FACE_1" }
+  ],
+  "FACE_2": [{ "color": "#6a4f8f", "scene": "议事堂", "label": "原片 E12 01:42 · FACE_2" }]
+}

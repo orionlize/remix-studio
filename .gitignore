@@ -1,0 +1,9 @@
+node_modules/
+.env
+outputs/
+project/
+*.log
+.DS_Store
+tools/analyzer/.venv/
+__pycache__/
+*.egg-info/

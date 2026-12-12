@@ -1,0 +1,171 @@
+{
+  "scenes": [
+    {
+      "id": "s1",
+      "location": "cliff",
+      "time": "黎明",
+      "summary": "苏晚在崖底寻找林舟",
+      "shots": [
+        {
+          "id": "E01-S01-001",
+          "duration": 3.0,
+          "shot_size": "远景",
+          "angle": "俯拍",
+          "camera": "缓推",
+          "description": "崖底浓雾，苏晚踉跄穿过乱石，身影很小",
+          "characters": [{ "id": "su", "look": "default", "action": "踉跄前行，四下张望" }],
+          "lines": [
+            { "speaker": "su", "text": "林舟——你给我出来！", "emotion": "fearful", "delivery": "嘶喊" }
+          ],
+          "sfx": "风声、溪水",
+          "transition": "切",
+          "beat": "钩子",
+          "source_ref": "原作 E12 21:33（坠崖处）"
+        },
+        {
+          "id": "E01-S01-002",
+          "duration": 3.0,
+          "shot_size": "特写",
+          "angle": "俯拍",
+          "camera": "固定",
+          "description": "泥里半埋着断剑，碎纹间透出微光，苏晚的手伸进画面拾起它",
+          "characters": [{ "id": "su", "look": "default", "action": "拾起断剑，手在发抖" }],
+          "lines": [{ "speaker": "su", "text": "剑契……还在。", "emotion": "sad", "delivery": "颤抖，轻声" }],
+          "sfx": "嗡——剑鸣",
+          "transition": "切",
+          "beat": "反转"
+        },
+        {
+          "id": "E01-S01-003",
+          "duration": 4.0,
+          "shot_size": "中景",
+          "angle": "平视",
+          "camera": "缓拉",
+          "description": "石壁后，林舟浑身是伤靠坐着，抬眼看向冲过来的苏晚",
+          "characters": [
+            { "id": "lin", "look": "default", "action": "靠坐石壁，抬眼" },
+            { "id": "su", "look": "default", "action": "冲上前蹲下" }
+          ],
+          "lines": [
+            { "speaker": "lin", "text": "……师姐。", "emotion": "calm", "delivery": "虚弱，只叫一声" },
+            { "speaker": "su", "text": "闭嘴，能走吗？", "emotion": "angry", "delivery": "嘴硬，声音发紧" }
+          ],
+          "transition": "黑场",
+          "beat": "铺垫"
+        }
+      ]
+    },
+    {
+      "id": "s2",
+      "location": "hall",
+      "time": "白天",
+      "summary": "墨先生正在给林舟定罪，两人闯进议事堂",
+      "shots": [
+        {
+          "id": "E01-S02-004",
+          "duration": 4.0,
+          "shot_size": "全景",
+          "angle": "平视",
+          "camera": "固定",
+          "description": "议事堂内弟子分列两侧，墨先生立在高座前，折扇轻摇",
+          "characters": [{ "id": "mo", "look": "default", "action": "宣判，折扇轻摇" }],
+          "lines": [
+            {
+              "speaker": "mo",
+              "text": "林舟通敌，已畏罪坠崖，即日逐出山门。",
+              "emotion": "calm",
+              "delivery": "慢条斯理"
+            }
+          ],
+          "transition": "切",
+          "beat": "铺垫"
+        },
+        {
+          "id": "E01-S02-005",
+          "duration": 3.5,
+          "shot_size": "中景",
+          "angle": "仰拍",
+          "camera": "推",
+          "description": "殿门被推开，逆光里林舟拄着剑走进来，苏晚在旁搀扶",
+          "characters": [
+            { "id": "lin", "look": "default", "action": "拄剑而行" },
+            { "id": "su", "look": "default", "action": "搀扶" }
+          ],
+          "lines": [
+            {
+              "speaker": "lin",
+              "text": "长老，我的剑还没断。",
+              "emotion": "angry",
+              "delivery": "压着怒火，慢"
+            }
+          ],
+          "sfx": "砰——推门声",
+          "transition": "切",
+          "beat": "冲突"
+        },
+        {
+          "id": "E01-S02-006",
+          "duration": 2.5,
+          "shot_size": "近景",
+          "angle": "平视",
+          "camera": "固定",
+          "description": "墨先生的笑容僵住，折扇停在半空",
+          "characters": [{ "id": "mo", "look": "default", "action": "笑容凝固" }],
+          "lines": [{ "speaker": "mo", "text": "……不可能。", "emotion": "surprised", "delivery": "失声" }],
+          "transition": "切",
+          "beat": "反转"
+        },
+        {
+          "id": "E01-S02-007",
+          "duration": 4.0,
+          "shot_size": "中景",
+          "angle": "过肩",
+          "camera": "固定",
+          "description": "越过墨先生的肩，苏晚举起密信，私印朝向众弟子",
+          "characters": [
+            { "id": "su", "look": "default", "action": "举起密信" },
+            { "id": "mo", "look": "default", "action": "背影" }
+          ],
+          "lines": [
+            {
+              "speaker": "su",
+              "text": "这封信上的私印，长老要不要亲自念？",
+              "emotion": "angry",
+              "delivery": "冷笑，反问"
+            }
+          ],
+          "transition": "切",
+          "beat": "冲突",
+          "source_ref": "原作 E11 05:12（截获密信）"
+        }
+      ]
+    },
+    {
+      "id": "s3",
+      "location": "rooftop",
+      "time": "雨后夜晚",
+      "summary": "尾声：两人在屋顶和解，远处有黑影",
+      "shots": [
+        {
+          "id": "E01-S03-008",
+          "duration": 4.5,
+          "shot_size": "中景",
+          "angle": "平视",
+          "camera": "缓推",
+          "description": "雨后屋顶，两人并肩坐着；远处屋脊上一道玄甲黑影掠过",
+          "characters": [
+            { "id": "lin", "look": "default", "action": "侧头看苏晚" },
+            { "id": "su", "look": "default", "action": "望着山门，嘴角上扬" }
+          ],
+          "lines": [
+            { "speaker": "lin", "text": "师姐，下次……", "emotion": "calm", "delivery": "犹豫" },
+            { "speaker": "su", "text": "没有下次。", "emotion": "calm", "delivery": "别过脸" }
+          ],
+          "sfx": "嗒、嗒——檐角滴水",
+          "transition": "黑场",
+          "beat": "卡点"
+        }
+      ]
+    }
+  ]
+}

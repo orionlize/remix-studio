@@ -1,0 +1,19 @@
+[project]
+name = "sc-analyzer"
+version = "0.1.0"
+description = "二创工作台的本地解析进程：人声分离、语音识别、声纹、人脸检测与特征（只做模型推理，编排在 Node 主程序里）"
+requires-python = ">=3.10"
+dependencies = [
+  "sherpa-onnx>=2.0",
+  "onnxruntime>=1.20",
+  "opencv-python-headless>=4.10,<5",  # 只在 4.x 上验证过
+  "numpy>=1.26",
+  "soundfile>=0.12",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["sc_analyzer"]
