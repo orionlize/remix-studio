@@ -3,10 +3,12 @@
 只输出每帧的检测框、分数、清晰度、特征向量和裁图；聚类在主程序里做。
 分数或清晰度不够的检测在算特征之前就丢掉（模糊、背景小人、误检），既省时间也少噪声。
 FaceEngine 是本地命令（faces）和人脸服务（serve）共用的部分。
+动画模型可以用 CUDA（onnxruntime-gpu）或 macOS 上的 CoreML（神经网络引擎 / GPU），见 providers()。
 """
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import cv2
@@ -86,18 +88,61 @@ class LiveActionFaces:
         return [_normalize(self.recognizer.feature(self.recognizer.alignCrop(img, self._faces[box]))) for img, box in items]
 
 
-def providers(device: str = "auto") -> list[str]:
-    """onnxruntime 的执行后端：auto 时有 CUDA 用 CUDA（装的是 onnxruntime-gpu），否则 CPU。"""
+DEVICES = ("auto", "cpu", "cuda", "coreml", "coreml-ane", "coreml-gpu")
+# CoreML 的计算单元。ALL：由 CoreML 在神经网络引擎（ANE）、GPU、CPU 之间自己分配
+COREML_UNITS = {"coreml": "ALL", "coreml-ane": "CPUAndNeuralEngine", "coreml-gpu": "CPUAndGPU"}
+
+
+def default_device() -> str:
+    return os.environ.get("SC_FACE_DEVICE") or "auto"
+
+
+def providers(device: str = "auto") -> list:
+    """onnxruntime 的执行后端。
+
+    - auto：有 CUDA 用 CUDA（装的是 onnxruntime-gpu），否则 CPU。不会自动选 CoreML：
+      它不一定比 CPU 快，先在那台 Mac 上用 bench 比一下再指定。
+    - coreml / coreml-ane / coreml-gpu：macOS 上经 CoreML 用神经网络引擎或 GPU，CoreML 不支持的算子回落到 CPU。
+    """
     import onnxruntime as ort
 
+    if device not in DEVICES:
+        raise RuntimeError(f"不认识的设备 {device}，可选：{' / '.join(DEVICES)}")
     available = ort.get_available_providers()
     if device == "cpu":
         return ["CPUExecutionProvider"]
+    if device in COREML_UNITS:
+        if "CoreMLExecutionProvider" not in available:
+            raise RuntimeError(
+                "没有 CoreML 后端：只有 macOS 上的 onnxruntime 带 CoreML。"
+                "Linux（包括装在 Mac 上的 Asahi Linux）用不了 Apple 的神经网络引擎"
+            )
+        # 转换好的 CoreML 模型缓存起来，第二次启动不用再编译。缓存按模型路径区分，
+        # onnxruntime 不检查模型是否换过，所以目录名带上 onnxruntime 的版本
+        cache = models.models_dir() / "coreml-cache" / f"ort-{ort.__version__}"
+        cache.mkdir(parents=True, exist_ok=True)
+        options = {
+            "ModelFormat": "MLProgram",
+            "MLComputeUnits": COREML_UNITS[device],
+            "RequireStaticInputShapes": "1",  # 神经网络引擎只跑固定形状，输入尺寸在建会话时固定
+            "ModelCacheDirectory": str(cache),
+        }
+        return [("CoreMLExecutionProvider", options), "CPUExecutionProvider"]
     if device == "cuda" and "CUDAExecutionProvider" not in available:
         raise RuntimeError("没有 CUDA 后端：卸载 onnxruntime 后安装 onnxruntime-gpu，并确认 CUDA / cuDNN 版本匹配")
-    if "CUDAExecutionProvider" in available and device in ("auto", "cuda"):
+    if "CUDAExecutionProvider" in available:
         return ["CUDAExecutionProvider", "CPUExecutionProvider"]
     return ["CPUExecutionProvider"]
+
+
+def _provider_name(entry: str | tuple[str, dict]) -> str:
+    return entry if isinstance(entry, str) else entry[0]
+
+
+def resolve_device(device: str) -> str:
+    """动画模型实际会用的设备：cuda、coreml…（原样返回）或 cpu。设备不可用时抛 RuntimeError。"""
+    first = _provider_name(providers(device)[0])
+    return {"CUDAExecutionProvider": "cuda", "CoreMLExecutionProvider": device}.get(first, "cpu")
 
 
 class AnimationFaces:
@@ -112,15 +157,28 @@ class AnimationFaces:
     MEAN = np.array([0.48145466, 0.4578275, 0.40821073], dtype=np.float32)[:, None, None]
     STD = np.array([0.26862954, 0.26130258, 0.27577711], dtype=np.float32)[:, None, None]
 
-    def __init__(self, threads: int, device: str = "auto") -> None:
+    def __init__(self, threads: int, device: str = "auto", static: bool | None = None) -> None:
         import onnxruntime as ort
 
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = threads
         use = providers(device)
-        self.detector = ort.InferenceSession(models.path("anime_detect"), opts, providers=use)
-        self.embedder = ort.InferenceSession(models.path("anime_embed"), opts, providers=use)
-        self.device = "cuda" if self.embedder.get_providers()[0] == "CUDAExecutionProvider" else "cpu"
+        coreml = _provider_name(use[0]) == "CoreMLExecutionProvider"
+        # CoreML（尤其神经网络引擎）要固定形状：检测固定 1×3×640×640，特征固定一次一张。
+        # 两个模型导出时的动态维度名是 batch / height / width
+        self.static = coreml if static is None else static
+
+        def session(name: str, dims: dict[str, int]) -> ort.InferenceSession:
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = threads
+            for dim, value in dims.items() if self.static else ():
+                opts.add_free_dimension_override_by_name(dim, value)
+            return ort.InferenceSession(models.path(name), opts, providers=use)
+
+        size = self.DETECT_SIZE
+        self.detector = session("anime_detect", {"batch": 1, "height": size, "width": size})
+        self.embedder = session("anime_embed", {"batch": 1})
+        self.batch = 1 if self.static else self.BATCH
+        first = self.embedder.get_providers()[0]
+        self.device = {"CUDAExecutionProvider": "cuda", "CoreMLExecutionProvider": device}.get(first, "cpu")
         self.det_input = self.detector.get_inputs()[0].name
         self.emb_input = self.embedder.get_inputs()[0].name
 
@@ -147,9 +205,9 @@ class AnimationFaces:
 
     def embed(self, items: list[tuple[np.ndarray, tuple[int, int, int, int]]]) -> list[list[float]]:
         out: list[list[float]] = []
-        for i in range(0, len(items), self.BATCH):
+        for i in range(0, len(items), self.batch):
             batch = []
-            for img, box in items[i : i + self.BATCH]:
+            for img, box in items[i : i + self.batch]:
                 head = cv2.resize(_head(img, box), (self.EMBED_SIZE, self.EMBED_SIZE), interpolation=cv2.INTER_LINEAR)
                 rgb = cv2.cvtColor(head, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
                 batch.append((rgb.transpose(2, 0, 1) - self.MEAN) / self.STD)
@@ -196,8 +254,10 @@ class FaceEngine:
 
 def analyze(request: dict) -> dict:
     """请求：frames（[{id, path}]）、kind（live_action / animation）、crops_dir、min_size、min_score、
-    min_sharpness、threads、device。"""
-    engine = FaceEngine(request.get("kind") or "live_action", int(request.get("threads") or 4), request.get("device") or "auto")
+    min_sharpness、threads、device（默认取环境变量 SC_FACE_DEVICE，再默认 auto）。"""
+    engine = FaceEngine(
+        request.get("kind") or "live_action", int(request.get("threads") or 4), request.get("device") or default_device()
+    )
     crops_dir = Path(request["crops_dir"])
     crops_dir.mkdir(parents=True, exist_ok=True)
     params = {

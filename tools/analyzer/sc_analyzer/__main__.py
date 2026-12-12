@@ -5,6 +5,7 @@
 - audio                              语音检测、识别、声纹、质量
 - faces                              人脸检测与特征
 - serve [--host --port --token …]     人脸服务（HTTP），给别的机器调用，见 server.py
+- bench [--frames … --devices …]      比较动画人脸模型在 CPU / CUDA / CoreML 上的速度和结果，见 bench.py
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ def _write_json(path: str, data: object) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sc_analyzer")
-    parser.add_argument("command", choices=["models", "separate", "audio", "faces", "serve", "version"])
+    parser.add_argument("command", choices=["models", "separate", "audio", "faces", "serve", "bench", "version"])
     parser.add_argument("--request")
     parser.add_argument("--out")
     parser.add_argument("--download", nargs="*", help="要下载的模型组（audio / live_action / animation）或模型名")
@@ -38,10 +39,24 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--token", help="访问令牌，也可以用环境变量 SC_FACE_SERVICE_TOKEN")
     serve.add_argument("--threads", type=int, default=min(8, os.cpu_count() or 4))
-    serve.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto", help="auto：有 CUDA 用 CUDA")
+    serve.add_argument(
+        "--device",
+        default=os.environ.get("SC_FACE_DEVICE") or "auto",
+        help="auto（默认，有 CUDA 用 CUDA，否则 CPU）/ cpu / cuda / coreml / coreml-ane / coreml-gpu（后三个只在 macOS 上有）；"
+        "也可以用环境变量 SC_FACE_DEVICE",
+    )
     serve.add_argument("--preload", nargs="*", default=[], choices=["animation", "live_action"], help="启动时先加载的模型")
     serve.add_argument("--max-mb", type=int, default=32, help="单张图片上限")
+    bench = parser.add_argument_group("bench（设备对比）")
+    bench.add_argument("--frames", nargs="*", default=[], help="用来测的帧：图片或目录；不给就用随机图（比不了人脸框）")
+    bench.add_argument("--devices", nargs="*", help="要比较的设备，默认本机能用的全部")
+    bench.add_argument("--limit", type=int, default=20, help="最多用多少张图（从给的帧里均匀抽）")
     args = parser.parse_args(argv)
+
+    if args.command == "bench":
+        from .bench import bench as run_bench
+
+        return run_bench(args.frames, args.devices, args.limit, args.threads)
 
     if args.command == "serve":
         from .server import serve as run_server

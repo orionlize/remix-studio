@@ -294,9 +294,31 @@ SC_FACE_SERVICE_TOKEN=<令牌> .venv/bin/python -m sc_analyzer serve --host 0.0.
 
 Windows 上把 `.venv/bin/python` 换成 `.venv\Scripts\python`，环境变量用 `set SC_FACE_SERVICE_TOKEN=<令牌>` 单独设。
 
-- 启动日志会显示用的是 `cuda` 还是 `cpu`。只有动画的两个模型能用显卡，真人的 YuNet、SFace 走 OpenCV，在 CPU 上已经够快。
+- 启动日志会显示用的是 `cuda` 还是 `cpu`。只有动画的两个模型能用显卡或 CoreML，真人的 YuNet、SFace 走 OpenCV，在 CPU 上已经够快。
 - 监听 `0.0.0.0`（让别的机器能连）时必须设令牌，否则不启动。防火墙要放行这个端口。
 - `--preload` 让启动时就加载模型，第一帧不用等。
+
+**在 Mac 上用神经网络引擎**：M 系列芯片的神经网络引擎（ANE）和 GPU 只能在 macOS 里通过 CoreML 调用。Linux 上用不了，装在 Mac 上的 Asahi Linux 也一样：那里没有 CoreML，ANE 也只有实验性的第三方驱动。所以要在 macOS 里起人脸服务。macOS 版的 onnxruntime 自带 CoreML，按上面的步骤安装即可，不用另装。
+
+```bash
+# 先比一比：帧目录用本机导入时抽好的帧（项目目录/analysis/E01/frames/，拷过去），不给 --frames 就用随机图
+.venv/bin/python -m sc_analyzer bench --frames 帧目录
+# 按它最后一行的建议启动，例如
+SC_FACE_SERVICE_TOKEN=<令牌> .venv/bin/python -m sc_analyzer serve --host 0.0.0.0 --device coreml --preload animation
+```
+
+| `--device` | 用什么算 |
+|---|---|
+| `coreml` | CoreML 自己在神经网络引擎、GPU、CPU 之间分配 |
+| `coreml-ane` | 神经网络引擎，不支持的部分回落到 CPU |
+| `coreml-gpu` | GPU，不支持的部分回落到 CPU |
+
+- `bench` 先跑 CPU 当基准，再跑每种 CoreML 设置。它会列出检测每帧、特征每张脸的耗时，以及和 CPU 结果的差别：人脸框对不对得上，特征的余弦相似度最低是多少。最后给出建议。
+- 神经网络引擎和 GPU 用 fp16 计算，特征和 CPU 会有很小的差别。余弦在 0.99 以上就不影响聚类（聚类阈值是 0.65）。
+- `auto` 不会自动选 CoreML，因为它不一定比 CPU 快，以 `bench` 的结果为准。
+- 第一次启动要把模型转成 CoreML 格式，可能要几十秒甚至几分钟。转好的模型放在模型目录的 `coreml-cache/` 里，之后启动就快了。换了模型文件要删掉这个目录。
+- 整套工具都在 macOS 上跑、不用服务时，在 `.env` 里写 `SC_FACE_DEVICE=coreml`，本地解析也会用 CoreML。
+- 这部分还没在 Mac 上实测过。在 Linux 上做过静态检查：固定输入形状后，CoreML 能接下特征模型（CCIP）的全部算子（一个分区），检测模型约 99%。实际快多少，以 `bench` 为准。
 
 **本机**：在 `.env` 里加上服务地址和同一个令牌，然后照常导入。
 
@@ -464,4 +486,6 @@ pnpm sc minimax video-status <task_id>   # 成功时自动下载
 | 同一个动画角色被分成好几个 `FACE_*` | 表情、幼年版、Q 版差别大 | 看报告里"可能是同一个人"，在 `review.json` 里把几个聚类写进同一个角色 |
 | `连不上人脸服务` | 服务没启动，地址、端口不对，或防火墙挡住了 | 在服务端看启动日志；在本机 `curl http://地址:8765/v1/health` 试一下（会回 401，说明通了） |
 | `人脸服务拒绝了请求：令牌不对` | 两边的 `SC_FACE_SERVICE_TOKEN` 不一样 | 改成同一个 |
+| `没有 CoreML 后端` | 在 Linux 上（包括装在 Mac 上的 Asahi Linux）用了 `--device coreml` | CoreML 只有 macOS 上有。Linux 上用 `cpu`，或者把人脸服务放到 macOS 里（见 4.8） |
+| 用了 CoreML 反而比 CPU 慢 | 模型有一部分 CoreML 接不了，数据在 CPU 和 CoreML 之间来回搬 | 用 `bench` 试试 `coreml-gpu`、`coreml-ane`，都不快就用 `cpu` |
 | `analyzer status` 里动画的两个模型打叉 | 从旧版升级，新模型还没下载 | 再运行一次 `pnpm sc analyzer setup`（约 195MB） |
